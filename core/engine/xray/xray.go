@@ -14,9 +14,13 @@ import (
 
 	"github.com/eermolaev/test-vpn/core/errclass"
 	"github.com/eermolaev/test-vpn/core/profile"
+	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/log"
 	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/net/cnc"
 	"github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/infra/conf"
 
 	_ "github.com/xtls/xray-core/app/dispatcher"
@@ -285,6 +289,7 @@ type conn struct {
 	net.Conn
 	cancel context.CancelFunc
 	addr   net.Addr
+	uplink buf.Writer
 }
 
 func (c *conn) Close() error {
@@ -293,22 +298,51 @@ func (c *conn) Close() error {
 	return err
 }
 
+// CloseWrite half-closes the connection: the server sees the end of the
+// request while its answer can still be read ("printf req | nc host port").
+// Only the uplink pipe is closed; Close of the xray connection would also
+// interrupt the reader. Over mux the end of the uplink ends the whole
+// session, so there (uplink nil) the half-close is not passed on and the
+// connection ends when the server closes it or goes idle.
+func (c *conn) CloseWrite() error {
+	if c.uplink == nil {
+		return nil
+	}
+	return common.Close(c.uplink)
+}
+
 func (c *conn) RemoteAddr() net.Addr { return c.addr }
 
 func (e *Engine) dial(network xnet.Network, dst netip.AddrPort) (net.Conn, error) {
 	ctx, cancel := context.WithCancel(e.ctx)
-	c, err := core.Dial(ctx, e.inst, dest(network, dst))
+	// Like core.Dial, but keeps the uplink writer for CloseWrite.
+	d, ok := e.inst.GetFeature(routing.DispatcherType()).(routing.Dispatcher)
+	if !ok {
+		cancel()
+		return nil, fmt.Errorf("xray: no dispatcher")
+	}
+	ctx = context.WithValue(ctx, core.XrayKey(1), e.inst)
+	link, err := d.Dispatch(ctx, dest(network, dst))
 	if err != nil {
 		cancel()
 		return nil, err
 	}
+	out := cnc.ConnectionOutputMulti(link.Reader)
+	if network == xnet.Network_UDP {
+		out = cnc.ConnectionOutputMultiUDP(link.Reader)
+	}
+	c := cnc.NewConnection(cnc.ConnectionInputMulti(link.Writer), out)
 	var addr net.Addr
 	if network == xnet.Network_TCP {
 		addr = net.TCPAddrFromAddrPort(dst)
 	} else {
 		addr = net.UDPAddrFromAddrPort(dst)
 	}
-	return &conn{Conn: c, cancel: cancel, addr: addr}, nil
+	cn := &conn{Conn: c, cancel: cancel, addr: addr}
+	if e.cfg == nil || e.cfg.Mux == 0 {
+		cn.uplink = link.Writer
+	}
+	return cn, nil
 }
 
 // DialTCP opens a TCP stream through the VLESS server.
