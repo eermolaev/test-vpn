@@ -1,8 +1,10 @@
 package com.testvpn.app
 
 import android.app.Activity
+import android.content.Intent
 import android.net.VpnService
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -37,7 +39,32 @@ import androidx.compose.ui.platform.LocalContext
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) importShared(intent)
         setContent { AppTheme { AppScreen() } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (importShared(intent)) recreate()
+    }
+
+    /**
+     * Imports links shared to the app as text ("Share" on a phone; on a TV
+     * without a keyboard: adb shell am start -a android.intent.action.SEND
+     * -t text/plain --es android.intent.extra.TEXT '<links>' com.testvpn.app).
+     */
+    private fun importShared(intent: Intent?): Boolean {
+        if (intent?.action != Intent.ACTION_SEND) return false
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+        if (text.isEmpty()) return false
+        intent.removeExtra(Intent.EXTRA_TEXT) // do not import again on rotation
+        // A shared link is meant to be used: select it (applies on the next connect).
+        val msg = runCatching { Repo.import(text).also { Repo.select(it.id) } }
+            .map { "Импортирован и выбран профиль «${it.name}»" }
+            .getOrElse { "Не удалось импортировать: ${it.message}" }
+        VpnState.log(msg)
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        return true
     }
 }
 

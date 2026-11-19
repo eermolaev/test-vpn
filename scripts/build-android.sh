@@ -24,7 +24,7 @@ export ANDROID_HOME ANDROID_NDK_HOME
 cd "$root/core"
 mkdir -p "$root/android/app/libs"
 # The ABIs must match abiFilters in android/app/build.gradle.kts.
-gomobile bind -target=android/arm64,android/amd64 -androidapi 24 \
+gomobile bind -target=android/arm64,android/arm,android/amd64 -androidapi 24 \
   -javapkg com.testvpn.core -ldflags="-s -w" \
   -o "$root/android/app/libs/vpncore.aar" ./bridge
 

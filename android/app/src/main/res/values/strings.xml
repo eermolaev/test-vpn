@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">TestVPN</string>
+    <string name="control_permission_label">управление TestVPN</string>
+    <string name="control_permission_desc">Включать и выключать VPN TestVPN и узнавать его состояние</string>
 </resources>

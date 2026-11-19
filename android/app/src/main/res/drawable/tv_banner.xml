@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 320x180 banner for the Android TV launcher: the shield icon and the name. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#1E6B52" />
+        </shape>
+    </item>
+    <item android:width="320dp" android:height="180dp">
+        <vector
+            android:width="320dp"
+            android:height="180dp"
+            android:viewportWidth="320"
+            android:viewportHeight="180">
+            <path
+                android:fillColor="#FFFFFF"
+                android:pathData="M60,48 L100,62 L100,94 C100,118 82,134 60,142 C38,134 20,118 20,94 L20,62 Z" />
+            <path
+                android:fillColor="#1E6B52"
+                android:pathData="M51,105 L38,92 L44,86 L51,93 L77,67 L83,73 Z" />
+            <!-- "TestVPN" as simple strokes would be overkill; the label is shown by the launcher. -->
+        </vector>
+    </item>
+</layer-list>

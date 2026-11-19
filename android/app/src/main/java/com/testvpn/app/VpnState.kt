@@ -1,5 +1,6 @@
 package com.testvpn.app
 
+import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -54,6 +55,8 @@ object VpnState {
 
     /** Lines from the core are already redacted (no keys or server addresses). */
     fun log(line: String) {
+        // Also to logcat, so the log can be read with adb (e.g. on a TV).
+        Log.i("TestVPN", line.trim())
         val stamped = time.format(Date()) + " " + line.trim()
         _logs.update { (it + stamped).takeLast(500) }
     }

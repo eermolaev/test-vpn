@@ -2,7 +2,9 @@
 
 The same Go core as the desktop client, built with `gomobile bind` into an
 AAR and driven by a small Kotlin app (Jetpack Compose) through `VpnService`.
-Android 8.0 or newer, arm64 phones and x86_64 emulators.
+Android 8.0 or newer: arm64 and 32-bit ARM (armeabi-v7a, e.g. TVs) devices,
+x86_64 emulators. It also runs on Android TV (remote-control navigation, TV
+launcher banner).
 
 ```
 TestVPN app (one process)
@@ -67,6 +69,42 @@ the APK to the phone and open it (allow installing from this source).
   needed). The gallery uses the system photo picker, so the app gets only
   the chosen image and needs no storage permission; the camera permission is
   asked when the scanner opens.
+
+## Android TV
+
+The app shows up in the TV launcher and is used with the remote (D-pad). A TV
+has no camera or convenient keyboard, so send links from a computer with adb;
+the imported profile is selected at once:
+
+```sh
+adb shell am start -a android.intent.action.SEND -t text/plain \
+  --es android.intent.extra.TEXT "'$(cat links.txt)'" com.testvpn.app
+```
+
+(any app can also "share" text with TestVPN). `adb logcat -s TestVPN` shows the
+core's log.
+
+## Control from other apps
+
+Another app (for example a remote-key helper) can turn the VPN on and off and
+follow its state. It needs the permission
+`com.testvpn.app.permission.CONTROL`, which is not granted to anyone by
+default:
+
+```sh
+adb shell pm grant <caller.package> com.testvpn.app.permission.CONTROL
+# optional, so that the first connect does not ask for VPN consent:
+adb shell appops set com.testvpn.app ACTIVATE_VPN allow
+```
+
+- connect / disconnect: `startActivity(Intent("com.testvpn.app.action.CONNECT"
+  or ".DISCONNECT").setPackage("com.testvpn.app").addFlags(NEW_TASK))`; an
+  invisible activity does it and finishes (Android does not allow starting
+  the service of an app in the background);
+- state: broadcast `com.testvpn.app.STATE` with extras `state` (`stopped`,
+  `connecting`, `connected`, `reconnecting`, `failed`) and `transport`, sent
+  to holders of the permission on every change; a connect request answers
+  with the current state at once.
 
 ## Limitations
 

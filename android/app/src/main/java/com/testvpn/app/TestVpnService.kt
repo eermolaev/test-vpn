@@ -92,6 +92,7 @@ class TestVpnService : VpnService() {
         try {
             // The core owns the descriptor from now on.
             tunnel = Vpncore.startWithFD(config.toString(), pfd.detachFd(), listener, logger, MemoryStore(this))
+            main.post(poll)
             watchNetwork()
         } catch (e: Exception) {
             pfd.close()
@@ -110,6 +111,7 @@ class TestVpnService : VpnService() {
 
     private fun stopTunnelLocked() {
         main.removeCallbacks(retry)
+        main.removeCallbacks(poll)
         netCallback?.let { runCatching { connectivity().unregisterNetworkCallback(it) } }
         netCallback = null
         tunnel?.stop()
@@ -172,6 +174,18 @@ class TestVpnService : VpnService() {
         }
     }
 
+    /**
+     * The core reports state changes only; traffic counters are read here so
+     * the screen shows live numbers.
+     */
+    private val poll = object : Runnable {
+        override fun run() {
+            val t = synchronized(lock) { tunnel } ?: return
+            VpnState.setStatus(Status.parse(t.status()))
+            main.postDelayed(this, POLL_MS)
+        }
+    }
+
     private val listener = StatusListener { json ->
         val st = Status.parse(json)
         VpnState.setStatus(st)
@@ -194,6 +208,7 @@ class TestVpnService : VpnService() {
         const val ACTION_DISCONNECT = "com.testvpn.app.DISCONNECT"
         private const val MTU = 9000
         private const val RETRY_MS = 30_000L
+        private const val POLL_MS = 2_000L
 
         @Volatile
         var instance: TestVpnService? = null
