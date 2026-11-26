@@ -166,13 +166,19 @@ func (cl *Client) Call(cmd string, args, out any) error {
 		return err
 	}
 	if resp.Error != "" {
-		return errors.New(resp.Error)
+		return &RemoteError{Msg: resp.Error}
 	}
 	if out != nil && len(resp.Data) > 0 {
 		return json.Unmarshal(resp.Data, out)
 	}
 	return nil
 }
+
+// RemoteError is an error reported by the daemon for a command. Any other
+// error returned by Call means the connection itself failed.
+type RemoteError struct{ Msg string }
+
+func (e *RemoteError) Error() string { return e.Msg }
 
 // Close closes the connection.
 func (cl *Client) Close() error { return cl.c.Close() }

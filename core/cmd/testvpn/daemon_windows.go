@@ -14,6 +14,7 @@ import (
 	"github.com/eermolaev/test-vpn/core/ipc"
 	"github.com/eermolaev/test-vpn/core/platform"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 )
@@ -21,6 +22,7 @@ import (
 const (
 	serviceName = "TestVPN"
 	wintunDLL   = "wintun.dll"
+	guiExe      = "testvpn-gui.exe"
 	maxLogSize  = 10 << 20
 )
 
@@ -220,6 +222,18 @@ func copyWintun(self string) {
 	fmt.Fprintf(os.Stderr, "warning: %s not found next to testvpn.exe; download it from https://www.wintun.net (bin\\amd64 or bin\\arm64) and put it into %s, or install again with it next to testvpn.exe\n", wintunDLL, binDir)
 }
 
+// copyGUI installs the window app if it was built next to testvpn.exe.
+func copyGUI(self string) {
+	src := filepath.Join(filepath.Dir(self), guiExe)
+	dst := filepath.Join(binDir, guiExe)
+	if _, err := os.Stat(src); err != nil || strings.EqualFold(src, dst) {
+		return
+	}
+	if err := copyFile(src, dst, 0o755); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: copy %s (close the TestVPN window and install again): %v\n", guiExe, err)
+	}
+}
+
 func install() error {
 	if err := requireRoot(); err != nil {
 		return err
@@ -244,6 +258,7 @@ func install() error {
 		}
 	}
 	copyWintun(self)
+	copyGUI(self)
 	if err := prepareStateDir(sid); err != nil {
 		return err
 	}
@@ -289,6 +304,9 @@ func install() error {
 	}
 	fmt.Printf("installed: service %s is running, build %s\n", serviceName, st.Build)
 	fmt.Println("open the dashboard with: testvpn")
+	if _, err := os.Stat(filepath.Join(binDir, guiExe)); err == nil {
+		fmt.Printf("or the window: %s\n", filepath.Join(binDir, guiExe))
+	}
 	return nil
 }
 
@@ -309,6 +327,18 @@ func deleteService() error {
 	return nil
 }
 
+// removeGUIAutostart deletes the logon entry testvpn-gui creates for the
+// current user (best effort: other users keep theirs until they log on and
+// the entry fails to start).
+func removeGUIAutostart() {
+	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Run`, registry.SET_VALUE)
+	if err != nil {
+		return
+	}
+	defer k.Close()
+	k.DeleteValue(serviceName)
+}
+
 func uninstall(args []string) error {
 	if err := requireRoot(); err != nil {
 		return err
@@ -325,6 +355,7 @@ func uninstall(args []string) error {
 	if err := platform.Unblock(statePath(), nil); err != nil {
 		fmt.Fprintln(os.Stderr, "warning:", err)
 	}
+	removeGUIAutostart()
 	if err := os.RemoveAll(binDir); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: could not remove %s (is it running from there?): %v\n", binDir, err)
 	}

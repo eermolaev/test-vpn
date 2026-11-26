@@ -1,0 +1,775 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TestVPN</title>
+<style>
+:root {
+  --bg: #f4f5f7; --panel: #ffffff; --panel2: #f0f1f4; --text: #1c1f24; --muted: #6b7280;
+  --line: #e1e4e8; --accent: #2563eb; --accent-text: #fff;
+  --ok: #1f9d55; --warn: #d48806; --bad: #d14343; --off: #8a8f98;
+  --tunnel: #2563eb; --direct: #9aa3af;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171b; --panel: #1e2126; --panel2: #262a30; --text: #e6e8eb; --muted: #9aa1ab;
+    --line: #30353c; --accent: #4f8cff; --accent-text: #fff;
+    --ok: #35c27a; --warn: #e6a23c; --bad: #f06363; --off: #7d838c;
+    --tunnel: #4f8cff; --direct: #6b7280;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--bg); color: var(--text); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; display: flex; flex-direction: column; overflow: hidden; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; border: 1px solid var(--line); background: var(--panel2); border-radius: 6px; padding: 6px 14px; }
+button:hover:not(:disabled) { filter: brightness(0.96); }
+button:disabled { opacity: .5; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+button.danger { color: var(--bad); }
+button.link { border: 0; background: none; color: var(--accent); padding: 2px 4px; }
+input[type=text], select, textarea { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+textarea { width: 100%; resize: vertical; font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+input[type=text]:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+header { display: flex; align-items: center; gap: 16px; padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.dot { width: 14px; height: 14px; border-radius: 50%; background: var(--off); flex: none; }
+.dot.ok { background: var(--ok); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 20%, transparent); }
+.dot.warn { background: var(--warn); animation: pulse 1.2s infinite; }
+.dot.bad { background: var(--bad); }
+@keyframes pulse { 50% { opacity: .35; } }
+#hdrState { font-size: 18px; font-weight: 600; }
+#hdrSub { color: var(--muted); font-size: 13px; }
+header .grow { flex: 1; min-width: 0; }
+#toggle { min-width: 130px; padding: 8px 18px; font-weight: 600; }
+
+nav { display: flex; gap: 2px; padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+nav button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 10px 14px; color: var(--muted); }
+nav button.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+
+main { flex: 1; overflow: auto; padding: 18px 20px 60px; }
+section { display: none; max-width: 1100px; }
+section.on { display: block; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+.card h3 { margin: 0 0 12px; font-size: 15px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; }
+.kv > :nth-child(odd) { color: var(--muted); }
+.big { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.row.end { justify-content: flex-end; }
+.spacer { flex: 1; }
+.banner { padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; display: none; }
+.banner.show { display: block; }
+.banner.bad { background: color-mix(in srgb, var(--bad) 14%, var(--panel)); border: 1px solid color-mix(in srgb, var(--bad) 40%, transparent); }
+.banner.warn { background: color-mix(in srgb, var(--warn) 14%, var(--panel)); border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); }
+canvas { width: 100%; height: 120px; display: block; }
+.legend { display: flex; gap: 16px; font-size: 12px; color: var(--muted); margin-top: 6px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th { text-align: left; color: var(--muted); font-weight: 500; border-bottom: 1px solid var(--line); padding: 6px 8px; position: sticky; top: 0; background: var(--panel); }
+td { padding: 5px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+td.host { max-width: 380px; overflow: hidden; text-overflow: ellipsis; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.tag { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; background: var(--panel2); border: 1px solid var(--line); }
+.tag.tunnel { color: var(--tunnel); border-color: color-mix(in srgb, var(--tunnel) 40%, transparent); }
+.tag.ok { color: var(--ok); } .tag.bad { color: var(--bad); } .tag.warn { color: var(--warn); }
+.flows-wrap { max-height: 420px; overflow: auto; }
+
+.profile { display: flex; gap: 14px; align-items: flex-start; }
+.profile.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.profile .body { flex: 1; min-width: 0; }
+.profile .name { font-size: 15px; font-weight: 600; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.chip { font-size: 12px; padding: 2px 8px; border-radius: 10px; background: var(--panel2); border: 1px solid var(--line); }
+.chip.manual { border-color: var(--accent); color: var(--accent); }
+.chip.dim { opacity: .55; }
+.edit { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); display: grid; grid-template-columns: max-content 1fr; gap: 8px 12px; align-items: center; max-width: 560px; }
+
+.field { margin-bottom: 16px; }
+.field > label, .field > .label { display: block; font-weight: 600; margin-bottom: 4px; }
+.field .hint { color: var(--muted); font-size: 12px; margin-top: 3px; }
+.check { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 10px; }
+.check input { margin-top: 4px; }
+
+.finding { padding: 8px 12px; border-left: 3px solid var(--off); background: var(--panel2); border-radius: 4px; margin-bottom: 6px; }
+.finding.critical { border-color: var(--bad); }
+.finding.warning { border-color: var(--warn); }
+.finding.info { border-color: var(--accent); }
+
+#log { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; white-space: pre-wrap; word-break: break-all; margin: 0; max-height: calc(100vh - 230px); overflow: auto; }
+#toast { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 9px 16px; border-radius: 8px; max-width: 80%; opacity: 0; pointer-events: none; transition: opacity .2s; }
+#toast.show { opacity: .95; }
+#toast.bad { background: var(--bad); color: #fff; }
+</style>
+</head>
+<body>
+<header>
+  <div class="dot" id="hdrDot"></div>
+  <div class="grow">
+    <div id="hdrState">…</div>
+    <div id="hdrSub">&nbsp;</div>
+  </div>
+  <button id="toggle" class="primary" disabled>Подключить</button>
+</header>
+<nav id="tabs">
+  <button data-tab="overview" class="on">Обзор</button>
+  <button data-tab="profiles">Профили</button>
+  <button data-tab="settings">Настройки</button>
+  <button data-tab="check">Проверка</button>
+  <button data-tab="logs">Журнал</button>
+</nav>
+<main>
+  <div class="banner bad" id="svcBanner"></div>
+
+  <section id="overview" class="on">
+    <div class="banner bad" id="errBanner"></div>
+    <div class="banner warn" id="warnBanner"></div>
+    <div class="grid">
+      <div class="card">
+        <h3>Подключение</h3>
+        <div class="kv" id="connKV"></div>
+      </div>
+      <div class="card">
+        <h3>Скорость через VPN</h3>
+        <div class="row" style="gap:28px">
+          <div><div class="muted small">↓ Загрузка</div><div class="big" id="rateDown">0</div></div>
+          <div><div class="muted small">↑ Отдача</div><div class="big" id="rateUp">0</div></div>
+        </div>
+        <canvas id="graph" width="600" height="120"></canvas>
+        <div class="legend"><span><i style="background:var(--tunnel)"></i>загрузка</span><span><i style="background:var(--ok)"></i>отдача</span><span>последние 2 минуты</span></div>
+      </div>
+      <div class="card">
+        <h3>Трафик за сеанс</h3>
+        <div class="kv" id="trafficKV"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="row"><h3 style="margin:0">Соединения</h3><span class="muted small" id="flowCount"></span></div>
+      <div class="flows-wrap" style="margin-top:10px">
+        <table>
+          <thead><tr><th>Протокол</th><th>Адрес</th><th>Маршрут</th><th class="num">↓</th><th class="num">↑</th><th class="num">Время</th></tr></thead>
+          <tbody id="flows"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="profiles">
+    <div id="profileList"></div>
+    <div class="card">
+      <h3>Импорт профиля</h3>
+      <div class="field">
+        <textarea id="importText" rows="5" placeholder="vless://…, vpn://…, ss://…, hysteria2://… — по одной ссылке в строке; или содержимое .conf / .ovpn / xray JSON"></textarea>
+        <div class="hint">Несколько ссылок в разных строках станут одним профилем с несколькими вариантами подключения.</div>
+      </div>
+      <div class="row">
+        <button id="importFile">Из файла…</button>
+        <input type="file" id="importFileInput" accept=".conf,.ovpn,.json,.txt,*/*" hidden>
+        <span class="muted">Куда:</span>
+        <select id="importInto"><option value="">новый профиль</option></select>
+        <span class="spacer"></span>
+        <button class="primary" id="importBtn">Импортировать</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="settings">
+    <div class="card">
+      <h3>Какой трафик идёт мимо VPN</h3>
+      <div class="field">
+        <label for="exclusions">Исключения</label>
+        <textarea id="exclusions" rows="6" placeholder="example.ru&#10;*.bank.ru&#10;192.168.0.0/16"></textarea>
+        <div class="hint">По одному в строке: домен (с поддоменами), адрес или подсеть. Эти адреса открываются напрямую.</div>
+      </div>
+      <div class="field">
+        <label for="vpnOnly">Только через VPN</label>
+        <textarea id="vpnOnly" rows="4" placeholder="example.com"></textarea>
+        <div class="hint">Эти домены никогда не идут напрямую (важнее исключений) и блокируются, пока VPN не подключён.</div>
+      </div>
+      <div class="field">
+        <label for="exclDNS">DNS для исключений</label>
+        <select id="exclDNS">
+          <option value="public">выбранный публичный DNS, напрямую</option>
+          <option value="network">DNS текущей сети (провайдера)</option>
+        </select>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Сеть</h3>
+      <div class="field">
+        <label for="dnsPreset">DNS-серверы</label>
+        <div class="row">
+          <select id="dnsPreset">
+            <option value="">Google 8.8.8.8</option>
+            <option value="1.1.1.1,1.0.0.1">Cloudflare 1.1.1.1</option>
+            <option value="9.9.9.9,149.112.112.112">Quad9 9.9.9.9</option>
+            <option value="custom">свои…</option>
+          </select>
+          <input type="text" id="dnsCustom" placeholder="8.8.8.8, 8.8.4.4" style="flex:1;min-width:200px" hidden>
+        </div>
+      </div>
+      <label class="check"><input type="checkbox" id="blockQUIC"><span><b>Блокировать QUIC</b><br><span class="muted small">Браузеры переходят на TCP, который надёжнее проходит через VPN.</span></span></label>
+      <label class="check"><input type="checkbox" id="allowLAN"><span><b>Разрешить локальную сеть</b><br><span class="muted small">Принтеры, NAS и другие устройства дома доступны при включённом VPN.</span></span></label>
+    </div>
+    <div class="card">
+      <h3>Запуск</h3>
+      <div class="field">
+        <label for="autoConnect">При включении компьютера</label>
+        <select id="autoConnect">
+          <option value="last">подключаться к последнему профилю</option>
+          <option value="restore">подключаться, если VPN был включён</option>
+          <option value="off">не подключаться</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="failover">Переходить на следующий профиль</label>
+        <select id="failover">
+          <option value="3">после 3 неудачных попыток</option>
+          <option value="5">после 5 неудачных попыток</option>
+          <option value="10">после 10 неудачных попыток</option>
+          <option value="-1">никогда</option>
+        </select>
+      </div>
+      <label class="check" id="autostartRow" hidden><input type="checkbox" id="autostart"><span><b>Открывать TestVPN при входе в Windows</b><br><span class="muted small">Значок появится в области уведомлений.</span></span></label>
+    </div>
+    <div class="row end">
+      <span class="muted small" id="settingsState"></span>
+      <button id="settingsReset">Отменить</button>
+      <button class="primary" id="settingsSave">Сохранить</button>
+    </div>
+    <p class="muted small" id="buildInfo"></p>
+  </section>
+
+  <section id="check">
+    <div class="card">
+      <div class="row">
+        <div>
+          <h3 style="margin:0">Проверка выхода и утечек</h3>
+          <div class="muted small">Внешний IP и страна, IPv6, WebRTC (STUN), DNS, работа kill switch. Занимает до минуты.</div>
+        </div>
+        <span class="spacer"></span>
+        <button class="primary" id="checkBtn">Проверить</button>
+      </div>
+    </div>
+    <div id="checkResult"></div>
+  </section>
+
+  <section id="logs">
+    <div class="card">
+      <div class="row" style="margin-bottom:10px">
+        <h3 style="margin:0">Журнал службы</h3>
+        <span class="spacer"></span>
+        <label class="row"><input type="checkbox" id="logFollow" checked> прокручивать</label>
+        <button id="logCopy">Копировать</button>
+      </div>
+      <pre id="log"></pre>
+    </div>
+  </section>
+</main>
+<div id="toast"></div>
+
+<script>
+"use strict";
+// ---- bridge to the Go side -------------------------------------------------
+// In the Windows window, window.__send is bound by Go and the reply comes back
+// through window.__done. In a browser (development) calls go to POST /call.
+const pending = new Map();
+let seq = 0;
+window.__done = (id, ok, value) => {
+  const p = pending.get(id);
+  if (!p) return;
+  pending.delete(id);
+  ok ? p.resolve(value) : p.reject(new Error(value));
+};
+function call(method, args) {
+  return new Promise((resolve, reject) => {
+    const id = ++seq;
+    pending.set(id, { resolve, reject });
+    const a = args === undefined ? "" : JSON.stringify(args);
+    if (window.__send) {
+      window.__send(id, method, a);
+    } else {
+      fetch("/call", { method: "POST", body: JSON.stringify({ id, method, args: a }) })
+        .then(r => r.json()).then(r => window.__done(id, r.ok, r.value))
+        .catch(e => window.__done(id, false, String(e)));
+    }
+  });
+}
+
+// ---- helpers ---------------------------------------------------------------
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+function bytes(n) {
+  n = n || 0;
+  const u = ["Б", "КБ", "МБ", "ГБ", "ТБ"];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i === 0 ? n : n.toFixed(n < 10 ? 2 : n < 100 ? 1 : 0)) + " " + u[i];
+}
+function rate(bps) {
+  const bits = bps * 8;
+  if (bits < 1e3) return Math.round(bits) + " бит/с";
+  if (bits < 1e6) return (bits / 1e3).toFixed(bits < 1e4 ? 1 : 0) + " Кбит/с";
+  if (bits < 1e9) return (bits / 1e6).toFixed(bits < 1e7 ? 2 : 1) + " Мбит/с";
+  return (bits / 1e9).toFixed(2) + " Гбит/с";
+}
+function since(t) {
+  if (!t || t.startsWith("0001")) return "";
+  let s = Math.max(0, Math.floor((Date.now() - Date.parse(t)) / 1000));
+  const d = Math.floor(s / 86400); s %= 86400;
+  const h = Math.floor(s / 3600); s %= 3600;
+  const m = Math.floor(s / 60); s %= 60;
+  if (d) return `${d} д ${h} ч`;
+  if (h) return `${h} ч ${m} мин`;
+  if (m) return `${m} мин ${s} с`;
+  return `${s} с`;
+}
+let toastTimer;
+function toast(msg, bad) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.className = "show" + (bad ? " bad" : "");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.className = "", bad ? 6000 : 2500);
+}
+async function run(btn, fn, okMsg) {
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fn();
+    if (okMsg) toast(okMsg);
+    return r;
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+const KINDS = {
+  "amneziawg": "AmneziaWG", "wireguard": "WireGuard", "vless-reality": "VLESS REALITY",
+  "vless-tls": "VLESS TLS", "vless-plain": "VLESS (без шифрования)", "openvpn": "OpenVPN",
+  "socks": "SOCKS5", "http-proxy": "HTTP-прокси", "shadowsocks": "Shadowsocks", "ssh": "SSH",
+  "hysteria2": "Hysteria 2", "vmess": "VMess", "trojan": "Trojan",
+};
+const POLICIES = { "primary": "основной", "fallback": "запасной", "manual-only": "только вручную", "forbidden": "запрещён" };
+function transportName(t) {
+  let s = KINDS[t.kind] || t.kind;
+  if (t.detail) s += " · " + t.detail;
+  if (t.label) s = t.label + " — " + s;
+  return s;
+}
+
+// ---- tabs ------------------------------------------------------------------
+let tab = "overview";
+$("tabs").addEventListener("click", e => {
+  const b = e.target.closest("button[data-tab]");
+  if (!b) return;
+  tab = b.dataset.tab;
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll("main section").forEach(s => s.classList.toggle("on", s.id === tab));
+  if (tab === "profiles") loadProfiles();
+  if (tab === "settings") loadSettings();
+  if (tab === "logs") pollLogs();
+  if (tab === "overview") pollFlows();
+});
+
+// ---- status ----------------------------------------------------------------
+let status = null;
+const STATES = {
+  connecting: ["Подключение…", "warn"], connected: ["Подключено", "ok"],
+  reconnecting: ["Переподключение…", "warn"], failed: ["Не удаётся подключиться", "bad"],
+  stopped: ["Остановлено", ""],
+};
+function stateOf(st) {
+  if (!st.connected) return ["Отключено", ""];
+  const s = st.tunnel && st.tunnel.state;
+  return STATES[s] || ["Подключение…", "warn"];
+}
+
+const hist = []; // {t, down, up} rates for the graph
+let prevStats = null;
+const HIST_LEN = 120;
+
+async function pollStatus() {
+  let st;
+  try {
+    st = await call("status");
+  } catch (e) {
+    status = null;
+    $("svcBanner").textContent = "Служба TestVPN не отвечает: " + e.message;
+    $("svcBanner").classList.add("show");
+    $("hdrState").textContent = "Служба недоступна";
+    $("hdrSub").textContent = "Переустановите: testvpn.exe install в терминале администратора";
+    $("hdrDot").className = "dot bad";
+    $("toggle").disabled = true;
+    return;
+  }
+  $("svcBanner").classList.remove("show");
+  status = st;
+  renderStatus(st);
+}
+
+function renderStatus(st) {
+  const [label, cls] = stateOf(st);
+  const tun = st.tunnel || {};
+  $("hdrDot").className = "dot " + cls;
+  $("hdrState").textContent = label;
+  const prof = st.profile ? st.profile.name : "профиль не выбран";
+  let sub = prof;
+  if (st.connected && tun.state === "connected") {
+    const cur = st.profile && st.profile.summary.transports.find(t => t.id === tun.transportId);
+    sub += " · " + (cur ? transportName(cur) : (KINDS[tun.transportKind] || tun.transportKind || ""));
+    sub += " · " + since(tun.since);
+  } else if (st.connected && tun.attempt) {
+    sub += ` · попытка ${tun.attempt}` + (KINDS[tun.transportKind] ? " (" + KINDS[tun.transportKind] + ")" : "");
+  }
+  $("hdrSub").textContent = sub;
+  const tg = $("toggle");
+  tg.disabled = !st.profile;
+  tg.textContent = st.connected ? "Отключить" : "Подключить";
+  tg.classList.toggle("primary", !st.connected);
+
+  const err = st.connected && (tun.errorMessage || st.lastError);
+  $("errBanner").textContent = err ? "Ошибка: " + err + (tun.state === "failed" || tun.state === "reconnecting" ? " — интернет заблокирован, пока VPN не восстановится (kill switch)." : "") : "";
+  $("errBanner").classList.toggle("show", !!err);
+  const w = st.warnings || [];
+  $("warnBanner").innerHTML = w.map(esc).join("<br>");
+  $("warnBanner").classList.toggle("show", w.length > 0);
+
+  const kv = [
+    ["Состояние", esc(label)],
+    ["Профиль", esc(prof)],
+  ];
+  if (st.connected && tun.transportKind) kv.push(["Протокол", esc(KINDS[tun.transportKind] || tun.transportKind)]);
+  if (st.connected && tun.state === "connected") kv.push(["Подключено", esc(since(tun.since))]);
+  kv.push(["Kill switch", st.killSwitch ? '<span class="tag ok">включён</span>' : '<span class="tag">выключен</span>']);
+  if (st.route && st.route.interface) kv.push(["Сеть", esc(st.route.interface)]);
+  kv.push(["DNS", esc((st.dnsServers || []).join(", ") || "—")]);
+  if (tun.exclusions) kv.push(["Исключений", esc(tun.exclusions)]);
+  $("connKV").innerHTML = kv.map(([k, v]) => `<div>${k}</div><div>${v}</div>`).join("");
+
+  const s = tun.stats || {};
+  const now = Date.now();
+  let down = 0, up = 0;
+  if (prevStats && st.connected) {
+    const dt = (now - prevStats.t) / 1000;
+    if (dt > 0) {
+      down = Math.max(0, (s.bytesTunnelDown - prevStats.down) / dt);
+      up = Math.max(0, (s.bytesTunnelUp - prevStats.up) / dt);
+    }
+  }
+  prevStats = { t: now, down: s.bytesTunnelDown || 0, up: s.bytesTunnelUp || 0 };
+  hist.push({ down, up });
+  if (hist.length > HIST_LEN) hist.shift();
+  $("rateDown").textContent = rate(down);
+  $("rateUp").textContent = rate(up);
+  drawGraph();
+  $("trafficKV").innerHTML = [
+    ["Через VPN", `↓ ${bytes(s.bytesTunnelDown)} &nbsp; ↑ ${bytes(s.bytesTunnelUp)}`],
+    ["Напрямую", `↓ ${bytes(s.bytesDirectDown)} &nbsp; ↑ ${bytes(s.bytesDirectUp)}`],
+    ["Соединений", `${s.activeFlows || 0} активно · TCP ${(s.tcpTunnel || 0)}/${(s.tcpDirect || 0)} · UDP ${(s.udpTunnel || 0)}/${(s.udpDirect || 0)}`],
+    ["Заблокировано", `${(s.tcpReject || 0) + (s.udpReject || 0)}`],
+    ["DNS-запросов", `${s.dnsQueries || 0}` + (s.dnsFailed ? ` · ошибок ${s.dnsFailed}` : "")],
+  ].map(([k, v]) => `<div>${k}</div><div>${v}</div>`).join("");
+}
+
+function drawGraph() {
+  const c = $("graph");
+  const dpr = window.devicePixelRatio || 1;
+  const w = c.clientWidth, h = c.clientHeight;
+  if (c.width !== w * dpr) { c.width = w * dpr; c.height = h * dpr; }
+  const g = c.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const css = getComputedStyle(document.documentElement);
+  const max = Math.max(1024, ...hist.map(p => Math.max(p.down, p.up))) * 1.15;
+  g.strokeStyle = css.getPropertyValue("--line");
+  g.lineWidth = 1;
+  for (let i = 1; i < 4; i++) { g.beginPath(); g.moveTo(0, h * i / 4 + .5); g.lineTo(w, h * i / 4 + .5); g.stroke(); }
+  const line = (key, color, fill) => {
+    g.beginPath();
+    hist.forEach((p, i) => {
+      const x = w - (hist.length - 1 - i) * (w / (HIST_LEN - 1));
+      const y = h - (p[key] / max) * h;
+      i ? g.lineTo(x, y) : g.moveTo(x, y);
+    });
+    g.strokeStyle = color; g.lineWidth = 1.6; g.stroke();
+    if (fill && hist.length > 1) {
+      g.lineTo(w, h); g.lineTo(w - (hist.length - 1) * (w / (HIST_LEN - 1)), h); g.closePath();
+      g.globalAlpha = .12; g.fillStyle = color; g.fill(); g.globalAlpha = 1;
+    }
+  };
+  line("down", css.getPropertyValue("--tunnel").trim(), true);
+  line("up", css.getPropertyValue("--ok").trim(), false);
+  g.fillStyle = css.getPropertyValue("--muted");
+  g.font = "11px Segoe UI, sans-serif";
+  g.fillText(rate(max / 1.15), 4, 12);
+}
+
+$("toggle").addEventListener("click", () => {
+  if (!status) return;
+  const m = status.connected ? "disconnect" : "connect";
+  run($("toggle"), () => call(m)).then(pollStatus);
+});
+
+// ---- flows -----------------------------------------------------------------
+async function pollFlows() {
+  if (tab !== "overview") return;
+  let fl;
+  try { fl = await call("flows", { Limit: 200 }); } catch { return; }
+  fl = fl || [];
+  fl.sort((a, b) => (b.down + b.up) - (a.down + a.up));
+  $("flowCount").textContent = fl.length ? `${fl.length}` : "";
+  $("flows").innerHTML = fl.length ? fl.map(f => `<tr>
+      <td>${esc(f.proto.toUpperCase())}</td>
+      <td class="host" title="${esc(f.dst)}">${esc(f.host || f.dst)}</td>
+      <td><span class="tag ${f.route === "tunnel" ? "tunnel" : ""}">${f.route === "tunnel" ? "VPN" : "напрямую"}</span></td>
+      <td class="num">${bytes(f.down)}</td><td class="num">${bytes(f.up)}</td>
+      <td class="num">${esc(since(f.start))}</td></tr>`).join("")
+    : `<tr><td colspan="6" class="muted">Нет активных соединений</td></tr>`;
+}
+
+// ---- profiles --------------------------------------------------------------
+let profiles = [];
+let editing = null;
+let confirmDelete = null;
+async function loadProfiles() {
+  try { profiles = (await call("profiles")) || []; } catch (e) { toast(e.message, true); return; }
+  renderProfiles();
+}
+function renderProfiles() {
+  const into = $("importInto");
+  const keep = into.value;
+  into.innerHTML = `<option value="">новый профиль</option>` + profiles.map(p => `<option value="${esc(p.id)}">добавить в «${esc(p.name)}»</option>`).join("");
+  into.value = profiles.some(p => p.id === keep) ? keep : "";
+  if (!profiles.length) {
+    $("profileList").innerHTML = `<div class="card muted">Профилей пока нет. Вставьте ссылку или файл конфигурации ниже.</div>`;
+    return;
+  }
+  const active = status && status.connected && status.profile ? status.profile.id : null;
+  $("profileList").innerHTML = profiles.map(p => {
+    const ts = p.summary.transports || [];
+    const chips = ts.map(t => `<span class="chip ${t.id === p.manualTransport ? "manual" : ""} ${t.policy === "forbidden" ? "dim" : ""}" title="${esc(POLICIES[t.policy] || t.policy)}">${esc(transportName(t))}</span>`).join("");
+    const manual = ts.find(t => t.id === p.manualTransport);
+    let edit = "";
+    if (editing === p.id) {
+      const opts = `<option value="">автоматически</option>` + ts.filter(t => t.policy !== "forbidden").map(t => `<option value="${esc(t.id)}" ${t.id === p.manualTransport ? "selected" : ""}>${esc(transportName(t))}</option>`).join("");
+      edit = `<div class="edit">
+        <label>Название</label><input type="text" id="ed-name" value="${esc(p.name)}">
+        <label>Страна сервера</label><div class="row"><input type="text" id="ed-country" value="${esc(p.expectedCountry || "")}" maxlength="2" style="width:60px;text-transform:uppercase"><span class="muted small">ISO-код, например NL — для проверки выхода</span></div>
+        <label>Протокол</label><select id="ed-manual">${opts}</select>
+        <span></span><div class="row"><button class="primary" data-act="save" data-id="${esc(p.id)}">Сохранить</button><button data-act="cancel">Отмена</button></div>
+      </div>`;
+    }
+    const isSel = p.selected;
+    return `<div class="card profile ${isSel ? "sel" : ""}">
+      <div class="body">
+        <div class="row"><span class="name">${esc(p.name)}</span>
+          ${isSel ? '<span class="tag tunnel">выбран</span>' : ""}
+          ${active === p.id ? '<span class="tag ok">подключён</span>' : ""}
+          ${p.expectedCountry ? `<span class="tag">${esc(p.expectedCountry)}</span>` : ""}
+        </div>
+        <div class="muted small">${manual ? "протокол выбран вручную: " + esc(transportName(manual)) : "протокол выбирается автоматически"}</div>
+        <div class="chips">${chips}</div>
+        ${edit}
+      </div>
+      <div class="row">
+        ${active === p.id ? "" : `<button class="primary" data-act="connect" data-id="${esc(p.id)}">Подключить</button>`}
+        ${isSel ? "" : `<button data-act="select" data-id="${esc(p.id)}">Выбрать</button>`}
+        <button data-act="edit" data-id="${esc(p.id)}">Изменить</button>
+        <button class="danger" data-act="delete" data-id="${esc(p.id)}">${confirmDelete === p.id ? "Точно удалить?" : "Удалить"}</button>
+      </div>
+    </div>`;
+  }).join("");
+}
+$("profileList").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-act]");
+  if (!b) return;
+  const id = b.dataset.id, act = b.dataset.act;
+  if (act !== "delete") confirmDelete = null;
+  switch (act) {
+    case "connect":
+      await run(b, async () => {
+        await call("selectProfile", { ID: id });
+        if (status && status.connected) await call("reconnect"); else await call("connect");
+      });
+      await pollStatus();
+      break;
+    case "select":
+      await run(b, () => call("selectProfile", { ID: id }), "Профиль выбран");
+      break;
+    case "edit":
+      editing = editing === id ? null : id;
+      renderProfiles();
+      return;
+    case "cancel":
+      editing = null;
+      renderProfiles();
+      return;
+    case "save": {
+      const u = {
+        id, name: $("ed-name").value.trim(),
+        expectedCountry: $("ed-country").value.trim().toUpperCase(),
+        manualTransport: $("ed-manual").value,
+      };
+      const ok = await run(b, () => call("updateProfile", u).then(() => true), "Сохранено");
+      if (ok) editing = null;
+      break;
+    }
+    case "delete":
+      if (confirmDelete !== id) {
+        confirmDelete = id;
+        renderProfiles();
+        setTimeout(() => { if (confirmDelete === id) { confirmDelete = null; renderProfiles(); } }, 4000);
+        return;
+      }
+      confirmDelete = null;
+      await run(b, () => call("deleteProfile", { ID: id }), "Профиль удалён");
+      break;
+  }
+  loadProfiles();
+});
+$("importFile").addEventListener("click", () => $("importFileInput").click());
+$("importFileInput").addEventListener("change", async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  $("importText").value = await f.text();
+  e.target.value = "";
+});
+$("importBtn").addEventListener("click", async () => {
+  const text = $("importText").value.trim();
+  if (!text) { toast("Вставьте ссылку или выберите файл", true); return; }
+  const p = await run($("importBtn"), () => call("import", { text, into: $("importInto").value }));
+  if (p) {
+    $("importText").value = "";
+    toast(`Импортирован «${p.name}»`);
+    loadProfiles();
+  }
+});
+
+// ---- settings --------------------------------------------------------------
+let settings = null;
+const lines = s => s.split(/[\r\n]+/).map(x => x.trim()).filter(Boolean);
+async function loadSettings() {
+  try { settings = await call("settings"); } catch (e) { toast(e.message, true); return; }
+  const s = settings;
+  $("exclusions").value = (s.exclusions || []).join("\n");
+  $("vpnOnly").value = (s.vpnOnly || []).join("\n");
+  $("exclDNS").value = s.exclusionDNSMode || "public";
+  const dns = (s.dnsServers || []).join(",");
+  const preset = [...$("dnsPreset").options].find(o => o.value === dns && o.value !== "custom");
+  $("dnsPreset").value = preset ? preset.value : "custom";
+  $("dnsCustom").value = (s.dnsServers || []).join(", ");
+  $("dnsCustom").hidden = $("dnsPreset").value !== "custom";
+  $("blockQUIC").checked = !!s.blockQUIC;
+  $("allowLAN").checked = !!s.allowLAN;
+  $("autoConnect").value = s.autoConnect || "last";
+  const fo = s.failoverAttempts || 5;
+  $("failover").value = fo < 0 ? "-1" : String(fo);
+  if (![...$("failover").options].some(o => o.value === $("failover").value)) {
+    $("failover").insertAdjacentHTML("beforeend", `<option value="${fo}">после ${fo} неудачных попыток</option>`);
+    $("failover").value = String(fo);
+  }
+  $("settingsState").textContent = "";
+  try {
+    const a = await call("autostart");
+    $("autostartRow").hidden = a === null;
+    $("autostart").checked = !!a;
+  } catch { $("autostartRow").hidden = true; }
+  if (status) $("buildInfo").textContent = `Служба ${status.version} · сборка ${status.build}`;
+}
+$("dnsPreset").addEventListener("change", () => { $("dnsCustom").hidden = $("dnsPreset").value !== "custom"; });
+$("settings").addEventListener("input", e => { if (e.target.id !== "autostart") $("settingsState").textContent = "есть несохранённые изменения"; });
+$("settingsReset").addEventListener("click", loadSettings);
+$("settingsSave").addEventListener("click", async () => {
+  if (!settings) return;
+  const p = $("dnsPreset").value;
+  const s = Object.assign({}, settings, {
+    exclusions: lines($("exclusions").value),
+    vpnOnly: lines($("vpnOnly").value),
+    exclusionDNSMode: $("exclDNS").value,
+    dnsServers: p === "custom" ? $("dnsCustom").value.split(/[\s,;]+/).filter(Boolean) : (p ? p.split(",") : []),
+    blockQUIC: $("blockQUIC").checked,
+    allowLAN: $("allowLAN").checked,
+    autoConnect: $("autoConnect").value,
+    failoverAttempts: parseInt($("failover").value, 10),
+  });
+  const ok = await run($("settingsSave"), () => call("setSettings", s).then(() => true), "Настройки сохранены");
+  if (ok) loadSettings();
+});
+$("autostart").addEventListener("change", e => {
+  run(null, () => call("setAutostart", { On: e.target.checked }), e.target.checked ? "TestVPN будет открываться при входе" : "Автозапуск окна выключен");
+});
+
+// ---- exit check ------------------------------------------------------------
+$("checkBtn").addEventListener("click", async () => {
+  const b = $("checkBtn");
+  b.textContent = "Проверяю…";
+  $("checkResult").innerHTML = "";
+  const r = await run(b, () => call("check"));
+  b.textContent = "Проверить";
+  if (r) renderCheck(r);
+});
+function yes(v, good, bad) { return v ? `<span class="tag ok">${good}</span>` : `<span class="tag bad">${bad}</span>`; }
+function renderCheck(r) {
+  const country = r.country || {};
+  const rows = [
+    ["Внешний IPv4", `${esc(r.ipv4.ip || "не определён")} ${r.ipv4.ip ? (r.ipv4.confirmed ? '<span class="tag ok">подтверждён</span>' : '<span class="tag warn">не подтверждён</span>') : ""}`],
+    ["Страна", `${esc(country.name || country.iso || country.error || "—")}${country.iso && country.name ? " (" + esc(country.iso) + ")" : ""}` +
+      (r.countryMatch === true ? ' <span class="tag ok">совпадает</span>' : r.countryMatch === false ? ` <span class="tag bad">ожидалась ${esc(r.expectedCountry)}</span>` : "")],
+    ["IPv6", r.ipv6.blocked ? '<span class="tag ok">заблокирован</span>' : `<span class="tag bad">утечка: ${esc(r.ipv6.ip)}</span>`],
+    ["WebRTC (STUN)", r.stun.ip ? `${esc(r.stun.ip)} ${r.stun.ip === r.ipv4.ip ? '<span class="tag ok">как у VPN</span>' : '<span class="tag bad">отличается</span>'}` : `<span class="muted">${esc(r.stun.error || "нет ответа")}</span>`],
+    ["Kill switch", r.bypass.checked ? yes(r.bypass.blocked, "обход заблокирован", "трафик мимо VPN проходит" + (r.bypass.ip ? ": " + esc(r.bypass.ip) : "")) : '<span class="muted">не проверялся</span>'],
+    ["Часовой пояс", esc([r.timeZone.zone, r.timeZone.country].filter(Boolean).join(" · ") || "—")],
+  ];
+  if (r.exclusions) rows.push(["Исключений", esc(r.exclusions)]);
+  const findings = (r.findings || []).map(f => `<div class="finding ${esc(f.severity)}">${esc(f.message)}</div>`).join("");
+  $("checkResult").innerHTML = `<div class="card"><div class="kv">${rows.map(([k, v]) => `<div>${k}</div><div>${v}</div>`).join("")}</div>
+    <p class="muted small">Проверено ${esc(new Date(r.checkedAt).toLocaleString("ru-RU"))}</p></div>
+    ${findings ? `<div class="card"><h3>Замечания</h3>${findings}</div>` : `<div class="card"><span class="tag ok">Замечаний нет</span></div>`}`;
+}
+
+// ---- logs ------------------------------------------------------------------
+let logAfter = 0;
+const MAX_LOG = 3000;
+async function pollLogs() {
+  if (tab !== "logs") return;
+  let ls;
+  try { ls = await call("logs", { After: logAfter }); } catch { return; }
+  if (!ls || !ls.length) return;
+  logAfter = ls[ls.length - 1].seq;
+  const pre = $("log");
+  const text = ls.map(l => new Date(l.time).toLocaleTimeString("ru-RU") + "  " + l.text).join("\n") + "\n";
+  pre.append(text);
+  while (pre.childNodes.length > MAX_LOG) pre.removeChild(pre.firstChild);
+  if ($("logFollow").checked) pre.scrollTop = pre.scrollHeight;
+}
+$("logCopy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($("log").textContent); toast("Журнал скопирован"); }
+  catch (e) { toast(e.message, true); }
+});
+
+// ---- loop ------------------------------------------------------------------
+let busy = false;
+async function tick() {
+  if (busy) return;
+  busy = true;
+  try {
+    await pollStatus();
+    if (tab === "overview") await pollFlows();
+    if (tab === "logs") await pollLogs();
+  } finally { busy = false; }
+}
+tick();
+setInterval(tick, 1000);
+window.addEventListener("resize", drawGraph);
+</script>
+</body>
+</html>

@@ -84,6 +84,31 @@ Open the dashboard in a normal terminal (Windows Terminal recommended):
 `& "C:\Program Files\TestVPN\testvpn.exe"`, or add that folder to `PATH`.
 The service starts automatically at boot and is restarted if it crashes.
 
+#### Window and tray icon
+
+`testvpn-gui.exe` is a window for the same service, with a tray icon whose
+colour shows the state (grey: off, amber: connecting, green: connected, red:
+failed and blocked). It covers the dashboard: connect, traffic and
+connections, profiles (import, rename, expected country, transport),
+exclusions and settings, the exit check and the service log. It needs the
+Microsoft Edge WebView2 Runtime, which Windows 11 includes.
+
+```powershell
+go build -ldflags -H=windowsgui -o testvpn-gui.exe .\cmd\testvpn-gui  # next to testvpn.exe
+.\testvpn.exe install                             # also installs the window
+```
+
+Start it from `C:\Program Files\TestVPN\testvpn-gui.exe`. A second start
+brings the open window forward. Closing the window keeps the tray icon;
+**Выход** (Exit) in the tray menu closes the app, and the VPN stays as it is. Settings (Настройки) →
+«Открывать TestVPN при входе в Windows» adds a per-user Run entry that starts it in the tray
+(`testvpn-gui --tray`); `uninstall` removes it. The app keeps its browser data
+and icon in `%LOCALAPPDATA%\TestVPN`.
+
+To work on the page in a normal browser: `go run ./internal/guidev -fake` (a
+fake service) or without `-fake` (the installed service), then open
+<http://127.0.0.1:8765>.
+
 ### Updating
 
 Rebuild and run `install` again: it stops the running service, waits for it
