@@ -13,10 +13,10 @@ import (
 	"sync"
 
 	"github.com/eermolaev/test-vpn/core/netstack"
+	firewall "github.com/eermolaev/test-vpn/core/platform/winfw"
 	"golang.org/x/sys/windows"
 	"golang.zx2c4.com/wintun"
 	"golang.zx2c4.com/wireguard/tun"
-	"golang.zx2c4.com/wireguard/windows/tunnel/firewall"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 )
 
@@ -53,6 +53,7 @@ type Windows struct {
 	dns    []netip.Addr
 	fwOn   bool
 	fwLUID uint64
+	fwLAN  string // permitted local prefixes, to notice changes
 }
 
 // NewWindows loads persisted state from statePath.
@@ -373,17 +374,19 @@ func (w *Windows) EnableKillSwitch(k KillSwitch) error {
 	if k.Tun != "" && w.dev != nil {
 		luid = uint64(w.luid)
 	}
-	if w.fwOn && w.fwLUID == luid {
+	lan := k.LANPrefixes()
+	lanKey := fmt.Sprint(lan)
+	if w.fwOn && w.fwLUID == luid && w.fwLAN == lanKey {
 		return nil
 	}
 	if w.fwOn {
 		firewall.DisableFirewall()
 		w.fwOn = false
 	}
-	if err := firewall.EnableFirewall(luid, false, nil); err != nil {
+	if err := firewall.EnableFirewall(luid, false, nil, lan); err != nil {
 		return err
 	}
-	w.fwOn, w.fwLUID = true, luid
+	w.fwOn, w.fwLUID, w.fwLAN = true, luid, lanKey
 	return nil
 }
 
@@ -400,7 +403,7 @@ func (w *Windows) DisableKillSwitch() error {
 	defer w.mu.Unlock()
 	if w.fwOn {
 		firewall.DisableFirewall()
-		w.fwOn, w.fwLUID = false, 0
+		w.fwOn, w.fwLUID, w.fwLAN = false, 0, ""
 	}
 	return nil
 }

@@ -437,7 +437,6 @@ ip -4 route; ip -4 rule               # Linux: only testvpnN may hold 0/1 and 12
   the service puts its version back within a few seconds. Firewall managers
   that flush the whole nftables ruleset (`nft flush ruleset`) remove the
   kill switch until the next reconnect.
-- Windows: "Allow local network" is not supported (the kill switch blocks
-  the LAN); the OpenVPN transport is not supported yet.
+- Windows: the OpenVPN transport is not supported yet.
 - Logs of the service: see the table at the top, and the dashboard log
   panel (secrets are redacted).
