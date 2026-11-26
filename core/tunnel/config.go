@@ -60,6 +60,11 @@ type Config struct {
 	HealthTimeout  time.Duration   `json:"-"`
 	// HealthFailures is how many consecutive failed checks drop the engine.
 	HealthFailures int `json:"-"`
+	// FlowCheckInterval is how often the answers to the apps' own tunneled
+	// connections are checked (default 5 s); FlowAnswerTimeout is how long a
+	// connection may wait for its first byte back (default 10 s).
+	FlowCheckInterval time.Duration `json:"-"`
+	FlowAnswerTimeout time.Duration `json:"-"`
 }
 
 func (c *Config) defaults() {
@@ -76,6 +81,9 @@ func (c *Config) defaults() {
 	}
 	if c.HealthFailures == 0 {
 		c.HealthFailures = 2
+	}
+	if c.FlowCheckInterval == 0 {
+		c.FlowCheckInterval = 5 * time.Second
 	}
 	if c.MTU == 0 {
 		c.MTU = 1400

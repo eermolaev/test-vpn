@@ -103,7 +103,9 @@ type Router struct {
 	eng      atomic.Pointer[engineRef]
 
 	Stats Stats
-	flows flowTable
+	// Health judges the active engine by whether tunneled flows get answers.
+	Health FlowHealth
+	flows  flowTable
 	// OnDecision, if set, is called for every flow (diagnostics, tests).
 	OnDecision func(f netstack.Flow, proto string, d Decision)
 }
@@ -127,6 +129,7 @@ func (r *Router) Settings() Settings { return *r.settings.Load() }
 // until the engine is closed.
 func (r *Router) SetEngine(e engine.Engine) {
 	r.eng.Store(&engineRef{e: e})
+	r.Health.reset(e)
 	if e == nil {
 		r.resolver.SetTunnel(nil)
 		return
@@ -237,7 +240,7 @@ func (r *Router) HandleTCP(c *netstack.TCPConn) {
 		src = SourceHTTP
 	}
 	d := r.Decide(c.Flow.Dst, host, src)
-	dialer, _ := r.dialerFor(d)
+	dialer, eng := r.dialerFor(d)
 	if dialer == nil {
 		r.Stats.TCPReject.Add(1)
 		r.notify(c.Flow, "tcp", d)
@@ -247,7 +250,12 @@ func (r *Router) HandleTCP(c *netstack.TCPConn) {
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
 	out, err := dialer.DialTCP(ctx, c.Flow.Dst)
 	cancel()
+	dstKey := d.Host
+	if dstKey == "" {
+		dstKey = c.Flow.Dst.Addr().String()
+	}
 	if err != nil {
+		r.Health.record(eng, dstKey, false)
 		d.Reason = "dial: " + err.Error()
 		r.Stats.TCPReject.Add(1)
 		r.notify(c.Flow, "tcp", Decision{Route: Reject, Host: d.Host, Source: d.Source, Reason: d.Reason})
@@ -262,6 +270,10 @@ func (r *Router) HandleTCP(c *netstack.TCPConn) {
 	r.notify(c.Flow, "tcp", d)
 	fe := r.track("tcp", c.Flow, d)
 	defer r.untrack(fe)
+	if eng != nil {
+		w := r.Health.watch(eng, dstKey, fe)
+		defer w.judge(true)
+	}
 	if len(prefix) > 0 {
 		if _, err := out.Write(prefix); err != nil {
 			out.Close()

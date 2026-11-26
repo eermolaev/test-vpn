@@ -254,6 +254,21 @@ new profile becomes the selected one. Change the limit in Settings (`s`) →
 "Next profile after" or with `testvpn failover N|off`. With a single profile
 a failed tunnel is retried every 30 seconds.
 
+### When a tunnel counts as working
+
+- **On connect** a transport must get DNS answers through the tunnel from two
+  different resolvers (from the one, if only one is set). On a path that drops
+  most connections to the server a single lucky answer is common.
+- **While connected** DNS probes run every 30 s when the tunnel is idle; two
+  failures in a row drop the transport. The apps' own connections are watched
+  too: a connection through the tunnel that sent data and got nothing back
+  within 10 s counts as unanswered. When, within a minute, more than half of
+  at least 6 different destinations got no answer at all, the transport is
+  dropped at once, even if DNS probes pass ("N of M connections through the
+  tunnel got no answer"). Retries to one dead host count once.
+- **After such a drop** the failed transport is tried last, so the others get
+  their turn first, although it was the one remembered for this network.
+
 ## How traffic is protected
 
 - **Kill switch.** When you connect, filter rules are installed *before* the

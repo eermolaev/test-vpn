@@ -159,3 +159,23 @@ func TestMemory(t *testing.T) {
 		t.Fatalf("memory not bounded: %d", len(st.saved))
 	}
 }
+
+// TestDemote: the transport just dropped for not passing traffic goes last,
+// even when it is the remembered one.
+func TestDemote(t *testing.T) {
+	p := testProfile()
+	vision := p.Transports[4].ID()
+	pl, err := NewPlanner(p, DefaultPolicy(), Options{Preferred: vision, Demote: vision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := pl.Candidates()
+	if len(c) != 3 || c[0].Index != 2 || c[1].Index != 1 || c[2].Index != 4 {
+		t.Fatalf("order %+v, want awg, xhttp, vision", c)
+	}
+	// Unknown or manual-only IDs change nothing.
+	pl, _ = NewPlanner(p, DefaultPolicy(), Options{Demote: p.Transports[0].ID()})
+	if c := pl.Candidates(); c[0].Index != 2 || c[1].Index != 4 || c[2].Index != 1 {
+		t.Fatalf("order %+v", c)
+	}
+}

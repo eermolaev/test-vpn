@@ -55,6 +55,9 @@ type Options struct {
 	Manual string
 	// Preferred is tried first if it is allowed automatically (SEC-NET-005).
 	Preferred string
+	// Demote is tried last: the transport that was just dropped because
+	// traffic stopped passing, so the others get their turn first.
+	Demote string
 }
 
 // Planner produces the sequence of attempts. It is not safe for concurrent use.
@@ -109,6 +112,14 @@ func NewPlanner(p *profile.Profile, pol Policy, opts Options) (*Planner, error) 
 		pl.cands = append(pl.cands, *pref)
 	}
 	pl.cands = append(append(pl.cands, primary...), fb...)
+	if opts.Demote != "" {
+		for i, c := range pl.cands {
+			if c.ID == opts.Demote {
+				pl.cands = append(append(pl.cands[:i:i], pl.cands[i+1:]...), c)
+				break
+			}
+		}
+	}
 	if len(pl.cands) == 0 {
 		// A profile made only of manual-only transports (WireGuard,
 		// OpenVPN, proxies) was chosen as it is: there is nothing stronger

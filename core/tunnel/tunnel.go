@@ -54,13 +54,16 @@ type Tunnel struct {
 	wakeCh chan struct{}
 	done   chan struct{}
 
-	mu          sync.Mutex
-	status      Status
-	eng         engine.Engine
-	netKey      string
-	dnsShown    []string
-	dnsAddrs    []netip.AddrPort // tunnel resolvers, also used for health checks
-	udpWarned   engine.Engine
+	mu        sync.Mutex
+	status    Status
+	eng       engine.Engine
+	netKey    string
+	dnsShown  []string
+	dnsAddrs  []netip.AddrPort // tunnel resolvers, also used for health checks
+	udpWarned engine.Engine
+	// demote is the transport just dropped because the apps' connections
+	// got no answers; the next plan tries it last.
+	demote      string
 	dialFailLog map[string]time.Time
 }
 
@@ -111,6 +114,7 @@ func Start(pio netstack.PacketIO, cfg Config, deps Deps) (*Tunnel, error) {
 	}
 	t.resolver = dnsintercept.NewResolver(t.cache, directDNS, comp.dns)
 	t.router = flowrouter.New(directDialer, t.resolver, t.cache, comp.router)
+	t.router.Health.AnswerTimeout = cfg.FlowAnswerTimeout
 	t.router.OnDecision = t.logDialFailure
 	t.dnsShown = serversString(comp.dns.TunnelServers)
 	t.dnsAddrs = comp.dns.TunnelServers
@@ -316,7 +320,9 @@ func (t *Tunnel) connect() (engine.Engine, error) {
 	t.mu.Lock()
 	preferred := t.deps.Memory.Preferred(t.netKey)
 	t.mu.Unlock()
-	pl, err := fallback.NewPlanner(t.cfg.Profile, t.cfg.Policy, fallback.Options{Manual: t.cfg.ManualTransport, Preferred: preferred})
+	demote := t.demote
+	t.demote = ""
+	pl, err := fallback.NewPlanner(t.cfg.Profile, t.cfg.Policy, fallback.Options{Manual: t.cfg.ManualTransport, Preferred: preferred, Demote: demote})
 	if err != nil {
 		return nil, errclass.Wrap(errclass.Config, err)
 	}
@@ -446,7 +452,7 @@ func (t *Tunnel) attempt(tr profile.Transport) (engine.Engine, error) {
 		}
 		return nil, err
 	}
-	if err := t.healthCheck(ctx, e); err != nil {
+	if err := t.healthCheckN(ctx, e, 2); err != nil {
 		e.Close()
 		return nil, errclass.Wrap(timeoutClass(tr), healthFailure{t.diagnose(e, err)})
 	}
@@ -490,6 +496,8 @@ func timeoutClass(tr profile.Transport) errclass.Class {
 func (t *Tunnel) monitor(e engine.Engine) {
 	ticker := time.NewTicker(t.cfg.HealthInterval)
 	defer ticker.Stop()
+	flowTicker := time.NewTicker(t.cfg.FlowCheckInterval)
+	defer flowTicker.Stop()
 	failures := 0
 	lastDown := t.router.Stats.BytesTunnelDown.Load()
 	for {
@@ -500,6 +508,13 @@ func (t *Tunnel) monitor(e engine.Engine) {
 		case <-ticker.C:
 		case <-t.wakeCh:
 			woken = true
+		case <-flowTicker.C:
+			if err := t.flowHealth(); err != nil {
+				t.demote = t.Status().TransportID
+				t.drop(e, err, false)
+				return
+			}
+			continue
 		}
 		// Data arriving from the tunnel already proves it works; probe only
 		// when it is idle or the user asked for a re-check.
@@ -523,22 +538,48 @@ func (t *Tunnel) monitor(e engine.Engine) {
 		if failures < t.cfg.HealthFailures {
 			continue
 		}
-		t.router.SetEngine(nil)
-		t.mu.Lock()
-		t.eng = nil
-		t.mu.Unlock()
-		err = t.diagnose(e, err)
-		e.Close()
-		if t.ctx.Err() != nil {
-			return
-		}
-		c := errclass.Classify(err)
-		t.logf("tunnel dropped: %v", err)
-		t.setStatus(func(s *Status) {
-			s.State, s.Since, s.ErrorClass, s.ErrorMessage = StateReconnecting, time.Now(), c, c.Message()
-		})
+		t.drop(e, err, true)
 		return
 	}
+}
+
+// Flow health thresholds: within flowWindow, at least minJudgedFlows
+// tunneled connections were judged and more than half got no answer.
+const (
+	flowWindow     = time.Minute
+	minJudgedFlows = 6
+)
+
+// flowHealth fails when most of the apps' own connections through the
+// tunnel get no answer, even if the DNS health check passes now and then.
+func (t *Tunnel) flowHealth() error {
+	failed, total := t.router.Health.Recent(flowWindow)
+	if total < minJudgedFlows || failed*2 <= total {
+		return nil
+	}
+	return errclass.Wrap(errclass.ServerSilent,
+		fmt.Errorf("%d of %d connections through the tunnel got no answer in the last minute", failed, total))
+}
+
+// drop takes engine e out of service after a failed check; with diagnose,
+// the engine names the failing stage first. The run loop then reconnects.
+func (t *Tunnel) drop(e engine.Engine, err error, diagnose bool) {
+	t.router.SetEngine(nil)
+	t.mu.Lock()
+	t.eng = nil
+	t.mu.Unlock()
+	if diagnose {
+		err = t.diagnose(e, err)
+	}
+	e.Close()
+	if t.ctx.Err() != nil {
+		return
+	}
+	c := errclass.Classify(err)
+	t.logf("tunnel dropped: %v", err)
+	t.setStatus(func(s *Status) {
+		s.State, s.Since, s.ErrorClass, s.ErrorMessage = StateReconnecting, time.Now(), c, c.Message()
+	})
 }
 
 // healthCheck sends DNS queries through the engine to the tunnel resolvers
@@ -549,10 +590,19 @@ func (t *Tunnel) monitor(e engine.Engine) {
 // traffic passes the tunnel. Once UDP is known not to work for this engine,
 // only TCP is probed.
 func (t *Tunnel) healthCheck(ctx context.Context, e engine.Engine) error {
+	return t.healthCheckN(ctx, e, 1)
+}
+
+// healthCheckN passes when need different resolvers answer (at most as many
+// as are configured). A new engine must get two answers: on a path that
+// drops most connections to the server one lucky answer is common, and such
+// a tunnel was reported as connected while apps hung.
+func (t *Tunnel) healthCheckN(ctx context.Context, e engine.Engine, need int) error {
 	servers := t.resolverServers()
 	if len(servers) == 0 {
 		return errors.New("no DNS servers for health check")
 	}
+	need = max(1, min(need, len(servers)))
 	networks := []string{"udp", "tcp"}
 	t.mu.Lock()
 	if t.udpWarned == e {
@@ -569,15 +619,22 @@ func (t *Tunnel) healthCheck(ctx context.Context, e engine.Engine) error {
 				if err != nil {
 					err = fmt.Errorf("dns %s %s: %w", network, s, err)
 				}
-				results <- probeResult{network, err}
+				results <- probeResult{network, s, err}
 			}()
 		}
 	}
 	var lastErr error
+	answered := map[netip.AddrPort]bool{}
+	udpOK := false
 	for i := 0; i < cap(results); i++ {
 		r := <-results
 		if r.err == nil {
-			if r.network == "tcp" && len(networks) == 2 && !t.udpAnswers(results, cap(results)-i-1) {
+			udpOK = udpOK || r.network == "udp"
+			answered[r.server] = true
+			if len(answered) < need {
+				continue
+			}
+			if !udpOK && len(networks) == 2 && !t.udpAnswers(results, cap(results)-i-1) {
 				t.warnUDPOnce(e)
 			}
 			return nil
@@ -586,11 +643,15 @@ func (t *Tunnel) healthCheck(ctx context.Context, e engine.Engine) error {
 			lastErr = r.err // the TCP error says more about the tunnel
 		}
 	}
+	if len(answered) > 0 {
+		lastErr = fmt.Errorf("only %d of %d DNS servers answered through the tunnel: %w", len(answered), need, lastErr)
+	}
 	return errclass.Wrap(errclass.Routing, lastErr)
 }
 
 type probeResult struct {
 	network string
+	server  netip.AddrPort
 	err     error
 }
 
