@@ -276,6 +276,7 @@ func install() error {
 		if err == nil {
 			cfg.BinaryPathName = `"` + binPath + `" daemon`
 			cfg.StartType = mgr.StartAutomatic
+			cfg.SidType = windows.SERVICE_SID_TYPE_UNRESTRICTED
 			err = s.UpdateConfig(cfg)
 		}
 		if err != nil {
@@ -284,7 +285,10 @@ func install() error {
 		}
 	} else {
 		s, err = m.CreateService(serviceName, binPath, mgr.Config{
-			StartType:   mgr.StartAutomatic,
+			StartType: mgr.StartAutomatic,
+			// The kill switch (WFP) grants its filters to the service SID,
+			// which the token only carries with an unrestricted SID type.
+			SidType:     windows.SERVICE_SID_TYPE_UNRESTRICTED,
 			DisplayName: "TestVPN",
 			Description: "AmneziaWG and VLESS+REALITY VPN client",
 		}, "daemon")
