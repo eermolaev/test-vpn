@@ -26,7 +26,7 @@ func keyOf(msg tea.Msg) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	return k.String(), true
+	return keyName(k), true
 }
 
 func hints(pairs ...string) string {

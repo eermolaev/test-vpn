@@ -182,7 +182,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	if k, ok := msg.(tea.KeyPressMsg); ok {
-		return m, m.handleKey(k.String())
+		return m, m.handleKey(keyName(k))
 	}
 	return m, nil
 }
