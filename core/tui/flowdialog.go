@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"github.com/eermolaev/test-vpn/core/flowrouter"
+	"github.com/eermolaev/test-vpn/core/procinfo"
 )
 
 // flowDialog shows one connection. It follows the flow while the daemon
@@ -26,7 +27,7 @@ type flowDialog struct {
 
 	saving bool // the file name field is open
 	path   textinput.Model
-	saved  string
+	saved  string // where the dump was saved, or that it was copied
 	err    string
 }
 
@@ -83,7 +84,7 @@ func (d *flowDialog) Update(m *Model, msg tea.Msg) (bool, tea.Cmd) {
 					d.err = err.Error()
 					return false, nil
 				}
-				d.saving, d.saved, d.err = false, path, ""
+				d.saving, d.saved, d.err = false, "Saved: "+path, ""
 				d.path.Blur()
 				return false, nil
 			}
@@ -98,6 +99,8 @@ func (d *flowDialog) Update(m *Model, msg tea.Msg) (bool, tea.Cmd) {
 	switch keyName(k) {
 	case "esc", "q", "enter":
 		return true, nil
+	case "c", "y":
+		return false, d.copyDump(m)
 	case "w", "ctrl+s":
 		d.saving, d.err, d.saved = true, "", ""
 		// The width must be known before the cursor moves to the end, or the
@@ -142,6 +145,7 @@ func (d *flowDialog) View(m *Model, w, h int) string {
 		row("protocol", val(f.Proto)),
 		row("route", route),
 		row("transport", val(f.Transport)),
+		row("program", processView(f.Process)),
 		row("host", host),
 		row("destination", val(f.Dst)),
 		row("source", val(f.Src)),
@@ -158,10 +162,10 @@ func (d *flowDialog) View(m *Model, w, h int) string {
 		lines = append(lines, "  "+stTitle.Render("Save JSON dump to:"), "  "+d.path.View(), "",
 			"  "+hints("enter", "save", "esc", "cancel"))
 	default:
-		lines = append(lines, "  "+hints("w", "save dump", "esc", "close"))
+		lines = append(lines, "  "+hints("w", "save dump", "c", "copy dump", "esc", "close"))
 	}
 	if d.saved != "" {
-		lines = append(lines, "", "  "+stOK.Render("Saved: ")+stMain.Render(d.saved))
+		lines = append(lines, "", "  "+stOK.Render(d.saved))
 	}
 	if d.err != "" {
 		lines = append(lines, "", "  "+stBad.Render(d.err))
@@ -171,6 +175,36 @@ func (d *flowDialog) View(m *Model, w, h int) string {
 		name = f.Dst
 	}
 	return box("connection", name, lines, w, min(h, len(lines)+2), boxDialog)
+}
+
+// copyDump puts the JSON dump on the clipboard: the system one, and the
+// terminal's through OSC 52, which also reaches the local clipboard when the
+// dashboard runs over SSH.
+func (d *flowDialog) copyDump(m *Model) tea.Cmd {
+	text := string(MarshalFlowDump(d.flow, d.closedAt, m.now()))
+	d.err = ""
+	if err := writeClipboard(text); err != nil {
+		d.saved = "Sent to the terminal clipboard (OSC 52): the system clipboard is unavailable"
+	} else {
+		d.saved = "Dump copied to the clipboard"
+	}
+	return tea.SetClipboard(text)
+}
+
+// processView shows the program that opened a connection.
+func processView(p *procinfo.Process) string {
+	if p == nil {
+		return stDim.Render("unknown")
+	}
+	name := p.Name
+	if name == "" {
+		name = "?"
+	}
+	s := stMain.Render(name) + stDim.Render(fmt.Sprintf("  pid %d", p.PID))
+	if p.App != "" {
+		s += stDim.Render("  · ") + stMain.Render(p.App)
+	}
+	return s
 }
 
 func (d *flowDialog) rateView() string {

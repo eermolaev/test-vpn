@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/eermolaev/test-vpn/core/internal/clientstack"
 	"github.com/eermolaev/test-vpn/core/internal/quictest"
 	"github.com/eermolaev/test-vpn/core/netstack"
+	"github.com/eermolaev/test-vpn/core/procinfo"
 	"github.com/eermolaev/test-vpn/core/rules"
 	"golang.org/x/net/dns/dnsmessage"
 )
@@ -492,6 +494,11 @@ func TestSettingsChangeLive(t *testing.T) {
 func TestFlowAccounting(t *testing.T) {
 	h := newHarness(t, []string{"bank.example"}, nil)
 	h.router.SetEngine(h.tunnel)
+	var ownerSrc atomic.Value
+	h.router.Owner = func(proto string, src netip.AddrPort) *procinfo.Process {
+		ownerSrc.Store(proto + " " + src.String())
+		return &procinfo.Process{PID: 42, Name: "curl"}
+	}
 
 	// An open connection shows up in the flow table with live byte counts.
 	payload := tlsHello("online.bank.example")
@@ -504,7 +511,7 @@ func TestFlowAccounting(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		flows = h.router.Flows(10)
-		if len(flows) == 1 && flows[0].Up == int64(len(payload)) {
+		if len(flows) == 1 && flows[0].Up == int64(len(payload)) && flows[0].Process != nil {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -514,6 +521,9 @@ func TestFlowAccounting(t *testing.T) {
 	}
 	if f := flows[0]; f.HostSource != "sni" || f.Src == "" || f.Transport != "" {
 		t.Fatalf("flow details: %+v", f)
+	}
+	if f := flows[0]; f.Process == nil || f.Process.PID != 42 || ownerSrc.Load() != "tcp "+f.Src {
+		t.Fatalf("flow owner: %+v (looked up %v)", f.Process, ownerSrc.Load())
 	}
 	c.Close()
 	for time.Now().Before(deadline) && h.router.ActiveFlows() > 0 {

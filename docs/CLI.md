@@ -90,7 +90,8 @@ The service starts automatically at boot and is restarted if it crashes.
 colour shows the state (grey: off, amber: connecting, green: connected, red:
 failed and blocked). It covers the dashboard: connect, traffic and
 connections (with a filter; a click on a connection opens its details in a
-separate window, where *Save dump…* writes them as JSON), profiles (import,
+separate window with the program that opened it; *Save dump…* writes them
+as JSON, *Copy JSON* puts them on the clipboard), profiles (import,
 rename, expected country, transport), exclusions and settings, the exit
 check and the service log. It needs the
 Microsoft Edge WebView2 Runtime, which Windows 11 includes.
@@ -225,8 +226,8 @@ log (TCP, handshake, a DNS query through the server).
 | `s` | settings: DNS (Google by default, Cloudflare, Quad9, custom), QUIC blocking, local network |
 | `x` | check exit IP, country and leaks |
 | `↑ ↓` | select a connection (also `PgUp`/`PgDn`, `Home`/`End`) |
-| `/` or `f` | filter connections: every word must match the host, an address, the protocol (`tcp`, `udp`, `quic`), the route (`tunnel`, `direct`) or the transport; `enter` keeps the filter, `esc` clears it |
-| `enter` | details of the selected connection: addresses, how the host name was learned, transport, bytes, current rate; `w` saves them as a JSON dump (the file name is editable, default in `~/Downloads`) |
+| `/` or `f` | filter connections: every word must match the host, an address, the protocol (`tcp`, `udp`, `quic`), the route (`tunnel`, `direct`), the transport or the program; `enter` keeps the filter, `esc` clears it |
+| `enter` | details of the selected connection: the program that opened it, addresses, how the host name was learned, transport, bytes, current rate; `w` saves them as a JSON dump (the file name is editable, default in `~/Downloads`), `c` copies the dump to the clipboard |
 | `?` | help |
 | `q` | quit the dashboard (the VPN keeps running) |
 

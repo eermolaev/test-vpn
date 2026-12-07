@@ -156,6 +156,14 @@ function rate(bps) {
   return (bits / 1e9).toFixed(2) + " Гбит/с";
 }
 
+function procView(p) {
+  if (!p) return `<span class="muted">не определена</span>`;
+  let s = `${esc(p.name || "?")} <span class="muted">pid ${esc(p.pid)}</span>`;
+  if (p.app) s += ` <span class="muted">·</span> ${esc(p.app)}`;
+  if (p.path) s += `<br><span class="mono muted">${esc(p.path)}</span>`;
+  return s;
+}
+
 function render() {
   if (!flow) {
     $("title").textContent = "Соединение закрыто";
@@ -176,6 +184,7 @@ function render() {
     ["Состояние", active ? "активно" : `закрыто${closedAt ? " в " + esc(closedAt.toLocaleTimeString("ru-RU")) : ""} <span class="muted">(последние известные значения)</span>`],
     ["Протокол", esc((f.proto || "").toUpperCase())],
     ["Маршрут", esc(route)],
+    ["Программа", procView(f.process)],
     ["Транспорт", f.transport ? esc(KINDS[f.transport] || f.transport) : `<span class="muted">—</span>`],
     ["Хост", f.host ? `<span class="mono">${esc(f.host)}</span> <span class="muted">${esc(SOURCES[f.hostSource] || f.hostSource || "")}</span>` : `<span class="muted">${esc(SOURCES[f.hostSource] || "—")}</span>`],
     ["Назначение", `<span class="mono">${esc(f.dst)}</span>`],

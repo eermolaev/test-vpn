@@ -14,15 +14,17 @@ import (
 // FlowMatches reports whether f matches a connection filter: every
 // whitespace-separated word must occur, case ignored, in one of the flow's
 // fields (protocol, route, transport, host, addresses, how the host was
-// learned, ID). The empty filter matches everything.
+// learned, program, ID). The empty filter matches everything.
 func FlowMatches(f flowrouter.FlowInfo, filter string) bool {
 	words := strings.Fields(strings.ToLower(filter))
 	if len(words) == 0 {
 		return true
 	}
-	hay := strings.ToLower(strings.Join([]string{
-		f.Proto, f.Route, f.Transport, f.Host, f.Dst, f.Src, f.HostSource, fmt.Sprint(f.ID),
-	}, "\x00"))
+	fields := []string{f.Proto, f.Route, f.Transport, f.Host, f.Dst, f.Src, f.HostSource, fmt.Sprint(f.ID)}
+	if p := f.Process; p != nil {
+		fields = append(fields, p.Name, p.App)
+	}
+	hay := strings.ToLower(strings.Join(fields, "\x00"))
 	for _, w := range words {
 		if !strings.Contains(hay, w) {
 			return false

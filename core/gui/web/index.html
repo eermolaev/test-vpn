@@ -533,7 +533,8 @@ window.__flowSeeds = {}; // for the detail page in a browser preview
 function flowMatches(f, words) {
   if (!words.length) return true;
   const route = f.route === "tunnel" ? "vpn туннель" : f.route === "direct" ? "напрямую" : "";
-  const hay = [f.proto, f.route, route, f.transport, KINDS[f.transport], f.host, f.dst, f.src, f.hostSource, f.id]
+  const hay = [f.proto, f.route, route, f.transport, KINDS[f.transport], f.host, f.dst, f.src, f.hostSource, f.id,
+    f.process && f.process.name, f.process && f.process.app]
     .map(v => String(v ?? "").toLowerCase()).join("\0");
   return words.every(w => hay.includes(w));
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/eermolaev/test-vpn/core/dnsintercept"
 	"github.com/eermolaev/test-vpn/core/engine"
 	"github.com/eermolaev/test-vpn/core/netstack"
+	"github.com/eermolaev/test-vpn/core/procinfo"
 	"github.com/eermolaev/test-vpn/core/rules"
 	"github.com/eermolaev/test-vpn/core/sniff"
 )
@@ -108,6 +109,9 @@ type Router struct {
 	flows  flowTable
 	// OnDecision, if set, is called for every flow (diagnostics, tests).
 	OnDecision func(f netstack.Flow, proto string, d Decision)
+	// Owner, if set, returns the local program that opened a flow from its
+	// source address (nil: unknown). Set it before the stack starts.
+	Owner func(proto string, src netip.AddrPort) *procinfo.Process
 }
 
 // New creates a router. The engine starts as nil (tunnel down).

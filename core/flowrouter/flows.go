@@ -3,6 +3,7 @@ package flowrouter
 import (
 	"io"
 	"net"
+	"net/netip"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/eermolaev/test-vpn/core/engine"
 	"github.com/eermolaev/test-vpn/core/netstack"
+	"github.com/eermolaev/test-vpn/core/procinfo"
 )
 
 // FlowInfo is a snapshot of an active flow (for the connection tables and
@@ -27,6 +29,9 @@ type FlowInfo struct {
 	Start      time.Time `json:"start"`
 	Up         int64     `json:"up"`
 	Down       int64     `json:"down"`
+	// Process is the local program that opened the connection, when the
+	// platform can tell (it is looked up right after the flow starts).
+	Process *procinfo.Process `json:"process,omitempty"`
 }
 
 type flowEntry struct {
@@ -81,7 +86,22 @@ func (r *Router) track(proto string, f netstack.Flow, d Decision, eng engine.Eng
 		e.info.Transport = eng.Name()
 	}
 	t.m[e.info.ID] = e
+	if r.Owner != nil {
+		go r.lookupOwner(e, proto, f.Src)
+	}
 	return e
+}
+
+// lookupOwner finds the program behind a flow off the packet path: reading
+// the socket tables takes a system call per burst of new flows.
+func (r *Router) lookupOwner(e *flowEntry, proto string, src netip.AddrPort) {
+	p := r.Owner(proto, src)
+	if p == nil {
+		return
+	}
+	r.flows.mu.Lock()
+	e.info.Process = p
+	r.flows.mu.Unlock()
 }
 
 func (r *Router) untrack(e *flowEntry) {

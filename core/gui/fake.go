@@ -12,6 +12,7 @@ import (
 	"github.com/eermolaev/test-vpn/core/egress"
 	"github.com/eermolaev/test-vpn/core/flowrouter"
 	"github.com/eermolaev/test-vpn/core/ipc"
+	"github.com/eermolaev/test-vpn/core/procinfo"
 	"github.com/eermolaev/test-vpn/core/profile"
 	"github.com/eermolaev/test-vpn/core/tunnel"
 )
@@ -94,8 +95,11 @@ func (f *FakeBackend) Flows(limit int) ([]flowrouter.FlowInfo, error) {
 	}
 	secs := time.Since(f.since).Seconds()
 	return []flowrouter.FlowInfo{
-		{ID: 1, Proto: "tcp", Dst: "142.250.74.14:443", Src: "10.111.0.2:52814", Host: "www.youtube.com", HostSource: "sni", Route: "tunnel", Transport: "hysteria2", Start: f.since, Up: int64(secs * 1e5), Down: int64(secs * 2e6)},
-		{ID: 2, Proto: "quic", Dst: "104.16.0.1:443", Src: "10.111.0.2:61002", Host: "discord.com", HostSource: "quic", Route: "tunnel", Transport: "hysteria2", Start: f.since, Up: 4000, Down: 52000},
+		{ID: 1, Proto: "tcp", Dst: "142.250.74.14:443", Src: "10.111.0.2:52814", Host: "www.youtube.com", HostSource: "sni", Route: "tunnel", Transport: "hysteria2", Start: f.since, Up: int64(secs * 1e5), Down: int64(secs * 2e6),
+			Process: &procinfo.Process{PID: 4812, Name: "Google Chrome Helper", App: "Google Chrome",
+				Path: "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper"}},
+		{ID: 2, Proto: "quic", Dst: "104.16.0.1:443", Src: "10.111.0.2:61002", Host: "discord.com", HostSource: "quic", Route: "tunnel", Transport: "hysteria2", Start: f.since, Up: 4000, Down: 52000,
+			Process: &procinfo.Process{PID: 977, Name: "Discord", Path: "/Applications/Discord.app/Contents/MacOS/Discord"}},
 		{ID: 3, Proto: "tcp", Dst: "77.88.55.88:443", Src: "10.111.0.2:52990", Host: "yandex.ru", HostSource: "dns", Route: "direct", Start: f.since, Up: 3000, Down: int64(secs * 4e5)},
 	}, nil
 }

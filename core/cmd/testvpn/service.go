@@ -12,6 +12,7 @@ import (
 	"github.com/eermolaev/test-vpn/core/daemon"
 	"github.com/eermolaev/test-vpn/core/ipc"
 	"github.com/eermolaev/test-vpn/core/platform"
+	"github.com/eermolaev/test-vpn/core/procinfo"
 )
 
 func ownerFile() string { return filepath.Join(*stateDir, "owner") }
@@ -20,7 +21,7 @@ func statePath() string { return filepath.Join(*stateDir, "system-state.json") }
 // startDaemon starts the daemon on plat and serves it on the socket opened by
 // listen; the returned function stops both.
 func startDaemon(plat platform.Platform, logw io.Writer, listen func(ipc.Handler) (*ipc.Server, error)) (func(), error) {
-	d, err := daemon.New(daemon.Options{Dir: *stateDir, Platform: plat, LogWriter: logw})
+	d, err := daemon.New(daemon.Options{Dir: *stateDir, Platform: plat, LogWriter: logw, Owner: procinfo.Owner})
 	if err != nil {
 		return nil, err
 	}

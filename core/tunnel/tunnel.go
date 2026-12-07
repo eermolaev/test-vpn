@@ -20,6 +20,7 @@ import (
 	"github.com/eermolaev/test-vpn/core/fallback"
 	"github.com/eermolaev/test-vpn/core/flowrouter"
 	"github.com/eermolaev/test-vpn/core/netstack"
+	"github.com/eermolaev/test-vpn/core/procinfo"
 	"github.com/eermolaev/test-vpn/core/profile"
 	"golang.org/x/net/dns/dnsmessage"
 )
@@ -36,6 +37,9 @@ type Deps struct {
 	OnStatus func(Status)
 	// Direct overrides the direct dialer (tests).
 	Direct engine.Dialer
+	// Owner finds the program behind a flow (connection details); nil:
+	// not shown.
+	Owner func(proto string, src netip.AddrPort) *procinfo.Process
 }
 
 // Tunnel is a running client.
@@ -116,6 +120,7 @@ func Start(pio netstack.PacketIO, cfg Config, deps Deps) (*Tunnel, error) {
 	t.router = flowrouter.New(directDialer, t.resolver, t.cache, comp.router)
 	t.router.Health.AnswerTimeout = cfg.FlowAnswerTimeout
 	t.router.OnDecision = t.logDialFailure
+	t.router.Owner = deps.Owner
 	t.dnsShown = serversString(comp.dns.TunnelServers)
 	t.dnsAddrs = comp.dns.TunnelServers
 	t.status = Status{State: StateConnecting, Since: time.Now(), Exclusions: comp.router.Exclusions.Len(), DNSServers: t.dnsShown}

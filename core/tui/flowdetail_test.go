@@ -2,6 +2,7 @@ package tui
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/eermolaev/test-vpn/core/flowrouter"
+	"github.com/eermolaev/test-vpn/core/procinfo"
 )
 
 func TestFlowMatches(t *testing.T) {
@@ -25,10 +27,15 @@ func TestFlowMatches(t *testing.T) {
 		"tcp":               false,
 		"  example   quic ": true,
 		"42":                true,
+		"chrome":            false,
 	} {
 		if got := FlowMatches(f, filter); got != want {
 			t.Errorf("FlowMatches(%q) = %v, want %v", filter, got, want)
 		}
+	}
+	f.Process = &procinfo.Process{PID: 1, Name: "Google Chrome Helper", App: "Google Chrome"}
+	if !FlowMatches(f, "chrome bank") {
+		t.Error("the program name must match")
 	}
 }
 
@@ -57,6 +64,7 @@ func TestFlowDumpFile(t *testing.T) {
 }
 
 func TestConnectionFilterAndDetails(t *testing.T) {
+	orig := writeClipboard
 	be := connectedBackend()
 	m := New(be)
 	exec(m, m.Init(), 0)
@@ -94,7 +102,8 @@ func TestConnectionFilterAndDetails(t *testing.T) {
 		t.Fatalf("details dialog: %#v", m.dialog)
 	}
 	text = checkGeometry(t, m, 120, 40)
-	for _, want := range []string{"online.bank.example", "203.0.113.50:443", "direct", "active", "save dump"} {
+	for _, want := range []string{"online.bank.example", "203.0.113.50:443", "direct", "active", "save dump", "copy dump",
+		"Google Chrome Helper", "pid 812", "Google Chrome"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("details: missing %q\n%s", want, text)
 		}
@@ -115,12 +124,27 @@ func TestConnectionFilterAndDetails(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "dump.json")
 	d.path.SetValue(out)
 	run(m, key("enter"))
-	if d.err != "" || d.saved != out {
+	if d.err != "" || d.saved != "Saved: "+out {
 		t.Fatalf("save: err=%q saved=%q", d.err, d.saved)
 	}
 	b, err := os.ReadFile(out)
-	if err != nil || !strings.Contains(string(b), `"host": "online.bank.example"`) || !strings.Contains(string(b), `"active": false`) {
+	if err != nil || !strings.Contains(string(b), `"host": "online.bank.example"`) || !strings.Contains(string(b), `"active": false`) ||
+		!strings.Contains(string(b), `"pid": 812`) {
 		t.Fatalf("dump: %v\n%s", err, b)
+	}
+
+	// Copy the dump: the system clipboard, or the terminal's when that fails.
+	var clip string
+	writeClipboard = func(s string) error { clip = s; return nil }
+	defer func() { writeClipboard = orig }()
+	_, cmd := d.Update(m, key("c"))
+	if !strings.Contains(clip, `"host": "online.bank.example"`) || !strings.Contains(d.saved, "copied") || cmd == nil {
+		t.Fatalf("copy: saved=%q clip=%q", d.saved, clip)
+	}
+	writeClipboard = func(string) error { return errors.New("no xclip") }
+	d.Update(m, key("c"))
+	if !strings.Contains(d.saved, "OSC 52") {
+		t.Fatalf("copy without a system clipboard: %q", d.saved)
 	}
 	run(m, key("esc"))
 	if m.dialog != nil {

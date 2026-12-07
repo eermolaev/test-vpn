@@ -18,6 +18,7 @@ import (
 	"github.com/eermolaev/test-vpn/core/fallback"
 	"github.com/eermolaev/test-vpn/core/netstack"
 	"github.com/eermolaev/test-vpn/core/platform"
+	"github.com/eermolaev/test-vpn/core/procinfo"
 	"github.com/eermolaev/test-vpn/core/profile"
 	"github.com/eermolaev/test-vpn/core/tunnel"
 )
@@ -47,6 +48,9 @@ type Options struct {
 	TunePolicy func(*tunnel.Config)
 	// Starter replaces the real engines (tests).
 	Starter tunnel.Starter
+	// Owner finds the program behind a connection for its details
+	// (procinfo.Owner in the service); nil: not shown.
+	Owner func(proto string, src netip.AddrPort) *procinfo.Process
 }
 
 // Daemon is the running service.
@@ -354,6 +358,7 @@ func (d *Daemon) connectLocked(sp storedProfile, s Settings) error {
 		Memory:  d.mem,
 		Logf:    d.log,
 		Direct:  allowDialer{plat: d.plat, d: d.directDialer()},
+		Owner:   d.opts.Owner,
 	})
 	if err != nil {
 		pio.Close()

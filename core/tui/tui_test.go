@@ -14,6 +14,7 @@ import (
 	"github.com/eermolaev/test-vpn/core/egress"
 	"github.com/eermolaev/test-vpn/core/flowrouter"
 	"github.com/eermolaev/test-vpn/core/platform"
+	"github.com/eermolaev/test-vpn/core/procinfo"
 	"github.com/eermolaev/test-vpn/core/profile"
 	"github.com/eermolaev/test-vpn/core/tunnel"
 )
@@ -86,7 +87,8 @@ func connectedBackend() *fakeBackend {
 			Route: platform.DefaultRoute{Interface: "en0", Index: 4, Gateway: netip.MustParseAddr("192.168.1.1")}},
 		flows: []flowrouter.FlowInfo{
 			{ID: 1, Proto: "tcp", Dst: "142.250.1.1:443", Host: "www.youtube.com", Route: "tunnel", Start: time.Now().Add(-2 * time.Minute), Down: 45 << 20, Up: 1 << 20},
-			{ID: 2, Proto: "quic", Dst: "203.0.113.50:443", Host: "online.bank.example", Route: "direct", Start: time.Now(), Down: 1 << 20},
+			{ID: 2, Proto: "quic", Dst: "203.0.113.50:443", Host: "online.bank.example", Route: "direct", Start: time.Now(), Down: 1 << 20,
+				Process: &procinfo.Process{PID: 812, Name: "Google Chrome Helper", App: "Google Chrome"}},
 		},
 		settings: daemon.Settings{Exclusions: []string{"bank.example"}, BlockQUIC: true},
 		profiles: []daemon.ProfileEntry{pe},
