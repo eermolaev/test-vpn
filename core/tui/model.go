@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"github.com/eermolaev/test-vpn/core/daemon"
 	"github.com/eermolaev/test-vpn/core/egress"
@@ -37,7 +38,11 @@ type Model struct {
 	checking bool
 	busy     string
 
-	sel      int
+	sel       int    // index into visibleFlows()
+	selID     uint64 // flow under the cursor, kept across re-sorting
+	filter    textinput.Model
+	filtering bool // the filter field has the keyboard
+
 	dialog   dialog
 	flash    string
 	flashErr bool
@@ -46,7 +51,69 @@ type Model struct {
 
 // New returns a model using be.
 func New(be Backend) *Model {
-	return &Model{be: be, now: time.Now, w: 120, h: 40}
+	fi := textinput.New()
+	fi.Prompt = ""
+	fi.Placeholder = "host, IP, tcp/udp/quic, tunnel/direct, transport"
+	fi.CharLimit = 120
+	return &Model{be: be, now: time.Now, w: 120, h: 40, filter: fi}
+}
+
+// visibleFlows is the connection list after the filter.
+func (m *Model) visibleFlows() []flowrouter.FlowInfo {
+	return FilterFlows(m.flows, m.filter.Value())
+}
+
+// syncSelection keeps the cursor on the same flow after the list changed,
+// or clamps it when that flow is gone or filtered out.
+func (m *Model) syncSelection() {
+	vis := m.visibleFlows()
+	for i, f := range vis {
+		if f.ID == m.selID {
+			m.sel = i
+			return
+		}
+	}
+	m.sel = min(m.sel, max(0, len(vis)-1))
+	m.selID = 0
+	if m.sel < len(vis) {
+		m.selID = vis[m.sel].ID
+	}
+}
+
+func (m *Model) moveSelection(delta int) {
+	vis := m.visibleFlows()
+	if len(vis) == 0 {
+		return
+	}
+	m.sel = min(max(0, m.sel+delta), len(vis)-1)
+	m.selID = vis[m.sel].ID
+}
+
+// filterKey handles a key while the filter field is being edited.
+func (m *Model) filterKey(k tea.KeyPressMsg) tea.Cmd {
+	switch keyName(k) {
+	case "ctrl+c":
+		return tea.Quit
+	case "esc":
+		m.filter.SetValue("")
+		fallthrough
+	case "enter":
+		m.filtering = false
+		m.filter.Blur()
+	case "up":
+		m.moveSelection(-1)
+		return nil
+	case "down":
+		m.moveSelection(1)
+		return nil
+	default:
+		var cmd tea.Cmd
+		m.filter, cmd = m.filter.Update(k)
+		m.syncSelection()
+		return cmd
+	}
+	m.syncSelection()
+	return nil
 }
 
 type (
@@ -155,8 +222,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.profiles != nil {
 				m.profiles = msg.profiles
 			}
-			if m.sel >= len(m.flows) {
-				m.sel = max(0, len(m.flows)-1)
+			m.syncSelection()
+			if d, ok := m.dialog.(*flowDialog); ok {
+				d.sync(m.flows, m.now())
 			}
 		}
 		return m, nil
@@ -182,7 +250,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	if k, ok := msg.(tea.KeyPressMsg); ok {
+		if m.filtering {
+			return m, m.filterKey(k)
+		}
 		return m, m.handleKey(keyName(k))
+	}
+	if m.filtering { // cursor blink and the like
+		var cmd tea.Cmd
+		m.filter, cmd = m.filter.Update(msg)
+		return m, cmd
 	}
 	return m, nil
 }
@@ -221,10 +297,31 @@ func (m *Model) handleKey(k string) tea.Cmd {
 		m.dialog = newSettingsDialog(m)
 	case "?", "h", "f1":
 		m.dialog = &helpDialog{}
+	case "/", "f":
+		m.filtering = true
+		return m.filter.Focus()
+	case "esc":
+		if m.filter.Value() != "" {
+			m.filter.SetValue("")
+			m.syncSelection()
+		}
+	case "enter":
+		vis := m.visibleFlows()
+		if m.sel < len(vis) {
+			m.dialog = newFlowDialog(vis[m.sel])
+		}
 	case "up", "k":
-		m.sel = max(0, m.sel-1)
+		m.moveSelection(-1)
 	case "down", "j":
-		m.sel = min(max(0, len(m.flows)-1), m.sel+1)
+		m.moveSelection(1)
+	case "pgup":
+		m.moveSelection(-10)
+	case "pgdown":
+		m.moveSelection(10)
+	case "home":
+		m.moveSelection(-len(m.flows))
+	case "end":
+		m.moveSelection(len(m.flows))
 	}
 	return nil
 }

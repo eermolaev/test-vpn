@@ -94,9 +94,9 @@ func (f *FakeBackend) Flows(limit int) ([]flowrouter.FlowInfo, error) {
 	}
 	secs := time.Since(f.since).Seconds()
 	return []flowrouter.FlowInfo{
-		{ID: 1, Proto: "tcp", Dst: "142.250.74.14:443", Host: "www.youtube.com", Route: "tunnel", Start: f.since, Up: int64(secs * 1e5), Down: int64(secs * 2e6)},
-		{ID: 2, Proto: "quic", Dst: "104.16.0.1:443", Host: "discord.com", Route: "tunnel", Start: f.since, Up: 4000, Down: 52000},
-		{ID: 3, Proto: "tcp", Dst: "77.88.55.88:443", Host: "yandex.ru", Route: "direct", Start: f.since, Up: 3000, Down: int64(secs * 4e5)},
+		{ID: 1, Proto: "tcp", Dst: "142.250.74.14:443", Src: "10.111.0.2:52814", Host: "www.youtube.com", HostSource: "sni", Route: "tunnel", Transport: "hysteria2", Start: f.since, Up: int64(secs * 1e5), Down: int64(secs * 2e6)},
+		{ID: 2, Proto: "quic", Dst: "104.16.0.1:443", Src: "10.111.0.2:61002", Host: "discord.com", HostSource: "quic", Route: "tunnel", Transport: "hysteria2", Start: f.since, Up: 4000, Down: 52000},
+		{ID: 3, Proto: "tcp", Dst: "77.88.55.88:443", Src: "10.111.0.2:52990", Host: "yandex.ru", HostSource: "dns", Route: "direct", Start: f.since, Up: 3000, Down: int64(secs * 4e5)},
 	}, nil
 }
 

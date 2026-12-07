@@ -8,19 +8,25 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/eermolaev/test-vpn/core/engine"
 	"github.com/eermolaev/test-vpn/core/netstack"
 )
 
-// FlowInfo is a snapshot of an active flow (for the TUI connection table).
+// FlowInfo is a snapshot of an active flow (for the connection tables and
+// their detail views).
 type FlowInfo struct {
-	ID    uint64    `json:"id"`
-	Proto string    `json:"proto"` // tcp | udp | quic
-	Dst   string    `json:"dst"`
-	Host  string    `json:"host,omitempty"`
-	Route string    `json:"route"` // tunnel | direct
-	Start time.Time `json:"start"`
-	Up    int64     `json:"up"`
-	Down  int64     `json:"down"`
+	ID    uint64 `json:"id"`
+	Proto string `json:"proto"` // tcp | udp | quic
+	Src   string `json:"src,omitempty"`
+	Dst   string `json:"dst"`
+	Host  string `json:"host,omitempty"`
+	// HostSource tells how Host was learned: sni | http | quic | dns | none.
+	HostSource string    `json:"hostSource,omitempty"`
+	Route      string    `json:"route"`               // tunnel | direct
+	Transport  string    `json:"transport,omitempty"` // engine kind for tunnel flows
+	Start      time.Time `json:"start"`
+	Up         int64     `json:"up"`
+	Down       int64     `json:"down"`
 }
 
 type flowEntry struct {
@@ -57,7 +63,7 @@ type flowTable struct {
 	m      map[uint64]*flowEntry
 }
 
-func (r *Router) track(proto string, f netstack.Flow, d Decision) *flowEntry {
+func (r *Router) track(proto string, f netstack.Flow, d Decision, eng engine.Engine) *flowEntry {
 	t := &r.flows
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -66,9 +72,13 @@ func (r *Router) track(proto string, f netstack.Flow, d Decision) *flowEntry {
 	}
 	t.nextID++
 	e := &flowEntry{
-		info:   FlowInfo{ID: t.nextID, Proto: proto, Dst: f.Dst.String(), Host: d.Host, Route: d.Route.String(), Start: time.Now()},
+		info: FlowInfo{ID: t.nextID, Proto: proto, Src: f.Src.String(), Dst: f.Dst.String(), Host: d.Host,
+			HostSource: string(d.Source), Route: d.Route.String(), Start: time.Now()},
 		direct: d.Route == Direct,
 		r:      r,
+	}
+	if eng != nil {
+		e.info.Transport = eng.Name()
 	}
 	t.m[e.info.ID] = e
 	return e

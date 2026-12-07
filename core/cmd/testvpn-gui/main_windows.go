@@ -14,11 +14,14 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"sync"
 	"time"
+	"unicode/utf16"
 	"unsafe"
 
 	"fyne.io/systray"
@@ -27,6 +30,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 
 	"github.com/eermolaev/test-vpn/core/daemon"
+	"github.com/eermolaev/test-vpn/core/flowrouter"
 	"github.com/eermolaev/test-vpn/core/gui"
 	"github.com/eermolaev/test-vpn/core/ipc"
 	"github.com/eermolaev/test-vpn/core/tui"
@@ -52,6 +56,9 @@ var (
 	procSetDpiAwarenessContext     = user32.NewProc("SetProcessDpiAwarenessContext")
 	procCreateIconFromResource     = user32.NewProc("CreateIconFromResourceEx")
 	procSendMessage                = user32.NewProc("SendMessageW")
+	comdlg32                       = windows.NewLazySystemDLL("comdlg32.dll")
+	procGetSaveFileName            = comdlg32.NewProc("GetSaveFileNameW")
+	procCommDlgExtendedError       = comdlg32.NewProc("CommDlgExtendedError")
 	webView2DownloadHint           = "Не найден Microsoft Edge WebView2 Runtime.\n\nУстановите его: https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 	asfwAny                    int = -1
 )
@@ -75,7 +82,8 @@ func main() {
 	defer windows.CloseHandle(mu)
 	writeIconFile()
 
-	a := &app{svc: &gui.Service{Dial: dial, Autostart: runAtLogon{}}}
+	a := &app{}
+	a.svc = &gui.Service{Dial: dial, Autostart: runAtLogon{}, OpenFlow: a.openFlow}
 	go a.waitForOpenRequests()
 	if !*trayOnly {
 		a.open()
@@ -117,6 +125,7 @@ type app struct {
 	mu      sync.Mutex
 	win     webview2.WebView // non-nil while the window is open
 	opening bool
+	flows   map[uint64]webview2.WebView // open connection windows by flow ID
 
 	toggle, state *systray.MenuItem
 	connected     bool // desired state, for the toggle item
@@ -158,12 +167,7 @@ func (a *app) runWindow() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	dpi := uint(96)
-	if procGetDpiForSystem.Find() == nil {
-		if r, _, _ := procGetDpiForSystem.Call(); r != 0 {
-			dpi = uint(r)
-		}
-	}
+	dpi := systemDPI()
 	w := webview2.NewWithOptions(webview2.WebViewOptions{
 		AutoFocus: true,
 		// The default data folder is next to the exe, which is not writable
@@ -185,6 +189,32 @@ func (a *app) runWindow() {
 	}
 	w.SetSize(int(720*dpi/96), int(480*dpi/96), webview2.HintMin)
 	setWindowIcon(uintptr(w.Window()), dpi)
+	a.bindSend(w)
+	w.SetHtml(gui.Page)
+
+	a.mu.Lock()
+	a.win, a.opening = w, false
+	a.mu.Unlock()
+
+	w.Run() // returns when the window is closed
+
+	a.mu.Lock()
+	a.win = nil
+	a.mu.Unlock()
+}
+
+func systemDPI() uint {
+	if procGetDpiForSystem.Find() == nil {
+		if r, _, _ := procGetDpiForSystem.Call(); r != 0 {
+			return uint(r)
+		}
+	}
+	return 96
+}
+
+// bindSend connects a page's window.__send to the service; the reply comes
+// back through window.__done.
+func (a *app) bindSend(w webview2.WebView) {
 	w.Bind("__send", func(id int, method, args string) {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -197,17 +227,144 @@ func (a *app) runWindow() {
 			}
 		}()
 	})
-	w.SetHtml(gui.Page)
+}
+
+// ---- connection windows -----------------------------------------------------
+
+// openFlow shows the detail window of a connection, or brings an already
+// open one to the front.
+func (a *app) openFlow(f flowrouter.FlowInfo) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if w, ok := a.flows[f.ID]; ok {
+		if w != nil {
+			procSetForegroundWindow.Call(uintptr(w.Window()))
+		}
+		return nil
+	}
+	if a.flows == nil {
+		a.flows = map[uint64]webview2.WebView{}
+	}
+	a.flows[f.ID] = nil // opening
+	go a.runFlowWindow(f)
+	return nil
+}
+
+func (a *app) runFlowWindow(f flowrouter.FlowInfo) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	defer func() {
+		a.mu.Lock()
+		delete(a.flows, f.ID)
+		a.mu.Unlock()
+	}()
+
+	name := f.Host
+	if name == "" {
+		name = f.Dst
+	}
+	dpi := systemDPI()
+	w := webview2.NewWithOptions(webview2.WebViewOptions{
+		AutoFocus: true,
+		DataPath:  filepath.Join(localAppData(), appName, "WebView2"),
+		WindowOptions: webview2.WindowOptions{
+			Title:  name + " — " + appName,
+			Width:  600 * dpi / 96,
+			Height: 660 * dpi / 96,
+			Center: true,
+		},
+	})
+	if w == nil {
+		return
+	}
+	w.SetSize(int(420*dpi/96), int(380*dpi/96), webview2.HintMin)
+	setWindowIcon(uintptr(w.Window()), dpi)
+	a.bindSend(w)
+	// The save dialog is modal, so it runs from the window's message loop
+	// rather than inside the WebView2 event that delivered the call.
+	w.Bind("__save", func(id int, name, text string) {
+		w.Dispatch(func() {
+			path, err := saveDialog(uintptr(w.Window()), name, []byte(text))
+			w.Eval(gui.ReplyJS(id, path, err))
+		})
+	})
+	w.Bind("__close", func() { w.Destroy() })
+	seed, _ := json.Marshal(f)
+	w.Init("window.__flowID=" + strconv.FormatUint(f.ID, 10) + ";window.__flowSeed=" + string(seed) + ";")
+	w.SetHtml(gui.FlowPage)
 
 	a.mu.Lock()
-	a.win, a.opening = w, false
+	a.flows[f.ID] = w
 	a.mu.Unlock()
 
-	w.Run() // returns when the window is closed
+	w.Run()
+}
 
-	a.mu.Lock()
-	a.win = nil
-	a.mu.Unlock()
+// saveDialog asks where to save data (the standard Save As dialog) and
+// writes it there. It returns "" when the user cancels.
+func saveDialog(owner uintptr, name string, data []byte) (string, error) {
+	const (
+		ofnOverwritePrompt = 0x2
+		ofnNoChangeDir     = 0x8
+		ofnPathMustExist   = 0x800
+		ofnExplorer        = 0x80000
+	)
+	buf := make([]uint16, 32768)
+	copy(buf[:len(buf)-1], utf16.Encode([]rune(name)))
+	// A double-NUL-terminated list of description/pattern pairs.
+	filter := utf16.Encode([]rune("JSON (*.json)\x00*.json\x00Все файлы (*.*)\x00*.*\x00\x00"))
+	dir, _ := windows.UTF16PtrFromString(tui.DefaultDumpDir())
+	title, _ := windows.UTF16PtrFromString("Сохранить дамп соединения")
+	ext, _ := windows.UTF16PtrFromString("json")
+	ofn := openFileName{
+		lpstrFilter:     &filter[0],
+		nFilterIndex:    1,
+		lpstrFile:       &buf[0],
+		nMaxFile:        uint32(len(buf)),
+		lpstrInitialDir: dir,
+		lpstrTitle:      title,
+		flags:           ofnOverwritePrompt | ofnNoChangeDir | ofnPathMustExist | ofnExplorer,
+		lpstrDefExt:     ext,
+		hwndOwner:       owner,
+	}
+	ofn.lStructSize = uint32(unsafe.Sizeof(ofn))
+	r, _, _ := procGetSaveFileName.Call(uintptr(unsafe.Pointer(&ofn)))
+	runtime.KeepAlive(filter)
+	runtime.KeepAlive(&ofn)
+	if r == 0 {
+		if code, _, _ := procCommDlgExtendedError.Call(); code != 0 {
+			return "", fmt.Errorf("save dialog failed (code 0x%x)", code)
+		}
+		return "", nil // cancelled
+	}
+	return tui.WriteDumpFile(windows.UTF16ToString(buf), data)
+}
+
+// openFileName is OPENFILENAMEW.
+type openFileName struct {
+	lStructSize       uint32
+	hwndOwner         uintptr
+	hInstance         uintptr
+	lpstrFilter       *uint16
+	lpstrCustomFilter *uint16
+	nMaxCustFilter    uint32
+	nFilterIndex      uint32
+	lpstrFile         *uint16
+	nMaxFile          uint32
+	lpstrFileTitle    *uint16
+	nMaxFileTitle     uint32
+	lpstrInitialDir   *uint16
+	lpstrTitle        *uint16
+	flags             uint32
+	nFileOffset       uint16
+	nFileExtension    uint16
+	lpstrDefExt       *uint16
+	lCustData         uintptr
+	lpfnHook          uintptr
+	lpTemplateName    *uint16
+	pvReserved        uintptr
+	dwReserved        uint32
+	flagsEx           uint32
 }
 
 // dpiPerMonitorV2 is DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 (-4).

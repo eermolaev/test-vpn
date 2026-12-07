@@ -1,0 +1,157 @@
+package tui
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/eermolaev/test-vpn/core/flowrouter"
+)
+
+func TestFlowMatches(t *testing.T) {
+	f := flowrouter.FlowInfo{ID: 42, Proto: "quic", Src: "10.8.0.2:51000", Dst: "203.0.113.50:443",
+		Host: "online.bank.example", HostSource: "quic", Route: "direct"}
+	for filter, want := range map[string]bool{
+		"":                  true,
+		"BANK":              true,
+		"bank direct":       true,
+		"bank tunnel":       false,
+		"203.0.113":         true,
+		"10.8.0.2":          true,
+		"quic":              true,
+		"tcp":               false,
+		"  example   quic ": true,
+		"42":                true,
+	} {
+		if got := FlowMatches(f, filter); got != want {
+			t.Errorf("FlowMatches(%q) = %v, want %v", filter, got, want)
+		}
+	}
+}
+
+func TestFlowDumpFile(t *testing.T) {
+	now := time.Date(2026, 12, 7, 15, 30, 5, 0, time.UTC)
+	f := flowrouter.FlowInfo{ID: 7, Proto: "tcp", Dst: "142.250.1.1:443", Host: "www.youtube.com/x?y", HostSource: "sni",
+		Route: "tunnel", Transport: "hysteria2", Start: now.Add(-90 * time.Second), Down: 100, Up: 5}
+	if got := FlowDumpName(f, now); got != "testvpn-flow-7-www.youtube.com_x_y-20261207-153005.json" {
+		t.Fatalf("name %q", got)
+	}
+	path, err := WriteDumpFile(filepath.Join(t.TempDir(), "sub", "d.json"), MarshalFlowDump(f, now.Add(-30*time.Second), now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(path)
+	var d FlowDump
+	if err := json.Unmarshal(b, &d); err != nil {
+		t.Fatal(err)
+	}
+	if d.Active || d.AgeSeconds != 60 || d.ClosedAt == nil || d.HostSource != "TLS SNI" || d.Flow.Transport != "hysteria2" || d.Flow.Down != 100 {
+		t.Fatalf("dump %+v", d)
+	}
+	if _, err := WriteDumpFile(t.TempDir(), nil); err == nil {
+		t.Fatal("writing over a folder must fail")
+	}
+}
+
+func TestConnectionFilterAndDetails(t *testing.T) {
+	be := connectedBackend()
+	m := New(be)
+	exec(m, m.Init(), 0)
+
+	// Filter: only the bank flow remains, the cursor follows it.
+	run(m, key("/"))
+	typeText(m, "bank")
+	text := checkGeometry(t, m, 120, 40)
+	if !strings.Contains(text, "1 of 2") || strings.Contains(text, "youtube.com") {
+		t.Fatalf("filter not applied:\n%s", text)
+	}
+	run(m, key("enter")) // leave the field, keep the filter
+	if m.filtering || m.filter.Value() != "bank" {
+		t.Fatalf("filtering=%v value=%q", m.filtering, m.filter.Value())
+	}
+	// Shortcuts typed in the Russian layout still reach the field as text.
+	run(m, key("а")) // f on the ЙЦУКЕН layout: edit the filter again
+	if !m.filtering {
+		t.Fatal("f must focus the filter")
+	}
+	typeText(m, "zzz")
+	if !strings.Contains(checkGeometry(t, m, 120, 40), "no connections match the filter") {
+		t.Fatal("empty filter result not shown")
+	}
+	run(m, key("esc")) // clears the filter
+	if m.filtering || m.filter.Value() != "" || len(m.visibleFlows()) != 2 {
+		t.Fatal("esc must clear the filter")
+	}
+
+	// Details of the second flow.
+	run(m, key("down"))
+	run(m, key("enter"))
+	d, ok := m.dialog.(*flowDialog)
+	if !ok || d.flow.ID != 2 {
+		t.Fatalf("details dialog: %#v", m.dialog)
+	}
+	text = checkGeometry(t, m, 120, 40)
+	for _, want := range []string{"online.bank.example", "203.0.113.50:443", "direct", "active", "save dump"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("details: missing %q\n%s", want, text)
+		}
+	}
+
+	// The flow closes: the dialog keeps its last values.
+	be.flows = be.flows[:1]
+	exec(m, m.refresh(false), 0)
+	if d.active || !strings.Contains(checkGeometry(t, m, 120, 40), "closed") {
+		t.Fatal("closed flow not marked")
+	}
+
+	// Save the dump.
+	run(m, key("w"))
+	if !d.saving || !strings.HasSuffix(d.path.Value(), ".json") {
+		t.Fatalf("save field: %v %q", d.saving, d.path.Value())
+	}
+	out := filepath.Join(t.TempDir(), "dump.json")
+	d.path.SetValue(out)
+	run(m, key("enter"))
+	if d.err != "" || d.saved != out {
+		t.Fatalf("save: err=%q saved=%q", d.err, d.saved)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil || !strings.Contains(string(b), `"host": "online.bank.example"`) || !strings.Contains(string(b), `"active": false`) {
+		t.Fatalf("dump: %v\n%s", err, b)
+	}
+	run(m, key("esc"))
+	if m.dialog != nil {
+		t.Fatal("esc must close the details")
+	}
+}
+
+func TestFlowDialogRateAndClose(t *testing.T) {
+	t0 := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	f := flowrouter.FlowInfo{ID: 3, Proto: "tcp", Dst: "1.2.3.4:443", Route: "tunnel", Start: t0.Add(-time.Minute), Down: 1000, Up: 100}
+	d := newFlowDialog(f)
+
+	// The first sample only sets the base.
+	d.sync([]flowrouter.FlowInfo{f}, t0)
+	if d.rateDown != 0 || d.rateUp != 0 {
+		t.Fatalf("first sample gave a rate: %v %v", d.rateDown, d.rateUp)
+	}
+	f.Down, f.Up = 5000, 300
+	d.sync([]flowrouter.FlowInfo{f}, t0.Add(2*time.Second))
+	if d.rateDown != 2000 || d.rateUp != 100 {
+		t.Fatalf("rate %v %v, want 2000 100", d.rateDown, d.rateUp)
+	}
+
+	// Closing freezes the age; a later list does not revive the dialog.
+	closed := t0.Add(3 * time.Second)
+	d.sync(nil, closed)
+	d.sync([]flowrouter.FlowInfo{f}, t0.Add(time.Hour))
+	if d.active || !d.closedAt.Equal(closed) || d.rateDown != 0 {
+		t.Fatalf("after close: active=%v closedAt=%v rate=%v", d.active, d.closedAt, d.rateDown)
+	}
+	if got := d.endTime(t0.Add(time.Hour)).Sub(f.Start); got != 63*time.Second {
+		t.Fatalf("age %v, want 63s", got)
+	}
+}

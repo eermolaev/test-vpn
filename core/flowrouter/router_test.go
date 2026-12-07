@@ -512,6 +512,9 @@ func TestFlowAccounting(t *testing.T) {
 	if len(flows) != 1 || flows[0].Host != "online.bank.example" || flows[0].Route != "direct" || flows[0].Proto != "tcp" || flows[0].Up != int64(len(payload)) {
 		t.Fatalf("flows: %+v", flows)
 	}
+	if f := flows[0]; f.HostSource != "sni" || f.Src == "" || f.Transport != "" {
+		t.Fatalf("flow details: %+v", f)
+	}
 	c.Close()
 	for time.Now().Before(deadline) && h.router.ActiveFlows() > 0 {
 		time.Sleep(10 * time.Millisecond)

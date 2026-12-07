@@ -35,7 +35,7 @@ func (m *Model) render() string {
 	}
 	screen := joinV(header, body, footer)
 	if m.dialog != nil {
-		dw, dh := min(w-4, 86), min(h-4, 26)
+		dw, dh := dialogWidth(w), min(h-4, 26)
 		screen = overlay(screen, m.dialog.View(m, dw, dh), w, h)
 	}
 	return screen
@@ -132,6 +132,7 @@ func (m *Model) footer(w int) string {
 	keys := []struct{ k, label string }{
 		{"c", connectLabel(m.status.Connected)}, {"r", "reconnect"}, {"p", "profiles"}, {"e", "exclusions"},
 		{"v", "vpn list"}, {"s", "settings"}, {"x", "check exit"}, {"?", "help"}, {"q", "quit"},
+		{"/", "filter"}, {"enter", "details"},
 	}
 	var parts []string
 	for _, k := range keys {
@@ -426,14 +427,27 @@ func (m *Model) connectionsPanel(w, h int) string {
 	}
 	hostW := min(max(10, inner-fixed), 60) // keep numbers close to the host on wide terminals
 	head := stDim.Render(fmt.Sprintf("%-5s %-7s %-*s %10s %10s %5s", "proto", "route", hostW, "host", "↓", "↑", "age"))
-	lines := []string{head}
-	rows := h - 3
+	var lines []string
+	vis := m.visibleFlows()
+	count := fmt.Sprintf("%d", len(m.flows))
+	if m.filtering || m.filter.Value() != "" {
+		label := stKey.Render("/ ")
+		if m.filtering {
+			m.filter.SetWidth(max(4, inner-30))
+			lines = append(lines, label+m.filter.View()+"  "+hints("enter", "apply", "esc", "clear"))
+		} else {
+			lines = append(lines, label+stMain.Render(m.filter.Value())+"  "+hints("/", "edit", "esc", "clear"))
+		}
+		count = fmt.Sprintf("%d of %d", len(vis), len(m.flows))
+	}
+	lines = append(lines, head)
+	rows := h - 2 - len(lines)
 	start := 0
 	if m.sel >= rows {
 		start = m.sel - rows + 1
 	}
-	for i := start; i < len(m.flows) && i < start+rows; i++ {
-		f := m.flows[i]
+	for i := start; i < len(vis) && i < start+rows; i++ {
+		f := vis[i]
 		host := f.Host
 		if host == "" {
 			host = f.Dst
@@ -450,10 +464,13 @@ func (m *Model) connectionsPanel(w, h int) string {
 		}
 		lines = append(lines, row)
 	}
-	if len(m.flows) == 0 {
+	switch {
+	case len(m.flows) == 0:
 		lines = append(lines, stDim.Render("no active connections"))
+	case len(vis) == 0:
+		lines = append(lines, stDim.Render("no connections match the filter"))
 	}
-	return box("connections", fmt.Sprintf("%d", len(m.flows)), lines, w, h, boxConn)
+	return box("connections", count, lines, w, h, boxConn)
 }
 
 func (m *Model) logPanel(w, h int) string {

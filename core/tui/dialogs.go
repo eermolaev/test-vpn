@@ -56,6 +56,8 @@ func (helpDialog) View(m *Model, w, h int) string {
 		{"s", "settings: DNS, QUIC, local network"},
 		{"x", "check exit IP, country and leaks"},
 		{"↑ ↓", "select connection"},
+		{"/ f", "filter connections (host, IP, tcp/udp/quic, tunnel/direct…)"},
+		{"⏎", "connection details; w in the details saves a JSON dump"},
 		{"q", "quit the dashboard (the VPN keeps running)"},
 	}
 	lines := []string{""}

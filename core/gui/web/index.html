@@ -81,6 +81,10 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .tag.tunnel { color: var(--tunnel); border-color: color-mix(in srgb, var(--tunnel) 40%, transparent); }
 .tag.ok { color: var(--ok); } .tag.bad { color: var(--bad); } .tag.warn { color: var(--warn); }
 .flows-wrap { max-height: 420px; overflow: auto; }
+#flows tr[data-id] { cursor: pointer; }
+#flows tr[data-id]:hover td, #flows tr[data-id]:focus td { background: var(--panel2); }
+#flows tr[data-id]:focus { outline: none; }
+#flowFilter { width: min(340px, 50%); margin-left: auto; }
 
 .profile { display: flex; gap: 14px; align-items: flex-start; }
 .profile.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
@@ -151,7 +155,9 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
       </div>
     </div>
     <div class="card">
-      <div class="row"><h3 style="margin:0">Соединения</h3><span class="muted small" id="flowCount"></span></div>
+      <div class="row"><h3 style="margin:0">Соединения</h3><span class="muted small" id="flowCount"></span>
+        <input type="text" id="flowFilter" placeholder="Фильтр: хост, IP, tcp/udp/quic, VPN/напрямую…" spellcheck="false" autocomplete="off" title="Несколько слов — должны совпасть все. Esc очищает.">
+      </div>
       <div class="flows-wrap" style="margin-top:10px">
         <table>
           <thead><tr><th>Протокол</th><th>Адрес</th><th>Маршрут</th><th class="num">↓</th><th class="num">↑</th><th class="num">Время</th></tr></thead>
@@ -520,21 +526,62 @@ $("toggle").addEventListener("click", () => {
 });
 
 // ---- flows -----------------------------------------------------------------
+// The filter matches like the terminal dashboard (tui.FlowMatches): every
+// word must occur in one of the fields; Russian route names work too.
+let lastFlows = [];
+window.__flowSeeds = {}; // for the detail page in a browser preview
+function flowMatches(f, words) {
+  if (!words.length) return true;
+  const route = f.route === "tunnel" ? "vpn туннель" : f.route === "direct" ? "напрямую" : "";
+  const hay = [f.proto, f.route, route, f.transport, KINDS[f.transport], f.host, f.dst, f.src, f.hostSource, f.id]
+    .map(v => String(v ?? "").toLowerCase()).join("\0");
+  return words.every(w => hay.includes(w));
+}
+function renderFlows() {
+  const words = $("flowFilter").value.toLowerCase().split(/\s+/).filter(Boolean);
+  const fl = lastFlows.filter(f => flowMatches(f, words));
+  $("flowCount").textContent = !lastFlows.length ? "" : words.length ? `${fl.length} из ${lastFlows.length}` : `${lastFlows.length}`;
+  $("flows").innerHTML = fl.length ? fl.map(f => `<tr data-id="${f.id}" tabindex="0" title="Подробности">
+      <td>${esc(f.proto.toUpperCase())}</td>
+      <td class="host" title="${esc(f.dst)}">${esc(f.host || f.dst)}</td>
+      <td><span class="tag ${f.route === "tunnel" ? "tunnel" : ""}">${f.route === "tunnel" ? "VPN" : "напрямую"}</span></td>
+      <td class="num">${bytes(f.down)}</td><td class="num">${bytes(f.up)}</td>
+      <td class="num">${esc(since(f.start))}</td></tr>`).join("")
+    : `<tr><td colspan="6" class="muted">${lastFlows.length ? "Нет соединений, подходящих под фильтр" : "Нет активных соединений"}</td></tr>`;
+}
 async function pollFlows() {
   if (tab !== "overview") return;
   let fl;
   try { fl = await call("flows", { Limit: 200 }); } catch { return; }
   fl = fl || [];
   fl.sort((a, b) => (b.down + b.up) - (a.down + a.up));
-  $("flowCount").textContent = fl.length ? `${fl.length}` : "";
-  $("flows").innerHTML = fl.length ? fl.map(f => `<tr>
-      <td>${esc(f.proto.toUpperCase())}</td>
-      <td class="host" title="${esc(f.dst)}">${esc(f.host || f.dst)}</td>
-      <td><span class="tag ${f.route === "tunnel" ? "tunnel" : ""}">${f.route === "tunnel" ? "VPN" : "напрямую"}</span></td>
-      <td class="num">${bytes(f.down)}</td><td class="num">${bytes(f.up)}</td>
-      <td class="num">${esc(since(f.start))}</td></tr>`).join("")
-    : `<tr><td colspan="6" class="muted">Нет активных соединений</td></tr>`;
+  lastFlows = fl;
+  renderFlows();
 }
+async function openFlow(id) {
+  const f = lastFlows.find(f => f.id === id);
+  if (!f) return;
+  try {
+    await call("openFlow", { Flow: f });
+  } catch (e) {
+    if (window.__send) { toast(e.message, true); return; }
+    // Browser preview: the detail page is served by guidev.
+    window.__flowSeeds[id] = f;
+    window.open("/flow#" + id, "flow" + id, "width=600,height=660");
+  }
+}
+$("flowFilter").addEventListener("input", renderFlows);
+$("flowFilter").addEventListener("keydown", e => {
+  if (e.key === "Escape") { e.target.value = ""; renderFlows(); }
+});
+$("flows").addEventListener("click", e => {
+  const tr = e.target.closest("tr[data-id]");
+  if (tr) openFlow(Number(tr.dataset.id));
+});
+$("flows").addEventListener("keydown", e => {
+  const tr = e.target.closest("tr[data-id]");
+  if (tr && e.key === "Enter") openFlow(Number(tr.dataset.id));
+});
 
 // ---- profiles --------------------------------------------------------------
 let profiles = [];

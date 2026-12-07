@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/eermolaev/test-vpn/core/daemon"
+	"github.com/eermolaev/test-vpn/core/flowrouter"
 	"github.com/eermolaev/test-vpn/core/ipc"
 	"github.com/eermolaev/test-vpn/core/tui"
 )
@@ -189,6 +190,50 @@ func TestIcons(t *testing.T) {
 
 func TestPageHasBridge(t *testing.T) {
 	for _, s := range []string{"window.__done", "__send", `lang="ru"`} {
+		if !strings.Contains(Page, s) {
+			t.Errorf("page lacks %q", s)
+		}
+	}
+}
+
+func TestFlowCalls(t *testing.T) {
+	s, _ := newService(t, NewFakeBackend())
+	if _, err := call(t, s, "connect", nil); err != nil {
+		t.Fatal(err)
+	}
+	res, err := call(t, s, "flow", map[string]uint64{"ID": 3})
+	if f, ok := res.(*flowrouter.FlowInfo); err != nil || !ok || f.Host != "yandex.ru" {
+		t.Fatalf("flow 3: %#v %v", res, err)
+	}
+	if res, err := call(t, s, "flow", map[string]uint64{"ID": 99}); err != nil || res != nil {
+		t.Fatalf("closed flow: %#v %v", res, err)
+	}
+
+	f := flowrouter.FlowInfo{ID: 3, Proto: "tcp", Dst: "77.88.55.88:443", Host: "yandex.ru", Route: "direct"}
+	res, err = call(t, s, "flowDump", map[string]any{"Flow": f, "Active": true})
+	d, ok := res.(FlowDumpFile)
+	if err != nil || !ok || !strings.HasPrefix(d.Name, "testvpn-flow-3-yandex.ru-") || !strings.Contains(d.Text, `"active": true`) {
+		t.Fatalf("flowDump: %#v %v", res, err)
+	}
+
+	// Without a window host openFlow reports it, so the page can fall back.
+	if _, err := call(t, s, "openFlow", map[string]any{"Flow": f}); !errors.Is(err, ErrNoWindows) {
+		t.Fatalf("openFlow without host: %v", err)
+	}
+	var opened flowrouter.FlowInfo
+	s.OpenFlow = func(f flowrouter.FlowInfo) error { opened = f; return nil }
+	if _, err := call(t, s, "openFlow", map[string]any{"Flow": f}); err != nil || opened.Host != "yandex.ru" {
+		t.Fatalf("openFlow: %v %+v", err, opened)
+	}
+}
+
+func TestFlowPageHasBridge(t *testing.T) {
+	for _, s := range []string{"window.__done", "__send", "__flowID", "__save", `"flowDump"`, `lang="ru"`} {
+		if !strings.Contains(FlowPage, s) {
+			t.Errorf("flow page lacks %q", s)
+		}
+	}
+	for _, s := range []string{"flowFilter", `"openFlow"`} {
 		if !strings.Contains(Page, s) {
 			t.Errorf("page lacks %q", s)
 		}

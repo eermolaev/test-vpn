@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Соединение — TestVPN</title>
+<style>
+:root {
+  --bg: #f4f5f7; --panel: #ffffff; --panel2: #f0f1f4; --text: #1c1f24; --muted: #6b7280;
+  --line: #e1e4e8; --accent: #2563eb; --accent-text: #fff;
+  --ok: #1f9d55; --warn: #d48806; --bad: #d14343; --off: #8a8f98;
+  --tunnel: #2563eb; --direct: #9aa3af;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171b; --panel: #1e2126; --panel2: #262a30; --text: #e6e8eb; --muted: #9aa1ab;
+    --line: #30353c; --accent: #4f8cff; --accent-text: #fff;
+    --ok: #35c27a; --warn: #e6a23c; --bad: #f06363; --off: #7d838c;
+    --tunnel: #4f8cff; --direct: #6b7280;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--bg); color: var(--text); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; display: flex; flex-direction: column; }
+button { font: inherit; color: inherit; cursor: pointer; border: 1px solid var(--line); background: var(--panel2); border-radius: 6px; padding: 6px 14px; }
+button:hover:not(:disabled) { filter: brightness(0.96); }
+button:disabled { opacity: .5; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+header .grow { flex: 1; min-width: 0; }
+#title { font-size: 17px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#sub { color: var(--muted); font-size: 13px; }
+.dot { width: 12px; height: 12px; border-radius: 50%; background: var(--off); flex: none; }
+.dot.ok { background: var(--ok); }
+main { flex: 1; overflow: auto; padding: 16px 20px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 7px 18px; }
+.kv > :nth-child(odd) { color: var(--muted); }
+.kv > :nth-child(even) { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+.muted { color: var(--muted); }
+.tag { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; background: var(--panel2); border: 1px solid var(--line); }
+.tag.tunnel { color: var(--tunnel); border-color: color-mix(in srgb, var(--tunnel) 40%, transparent); }
+.tag.closed { color: var(--warn); }
+footer { display: flex; gap: 8px; padding: 12px 20px; background: var(--panel); border-top: 1px solid var(--line); }
+footer .spacer { flex: 1; }
+#toast { position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 9px 16px; border-radius: 8px; max-width: 90%; opacity: 0; pointer-events: none; transition: opacity .2s; overflow-wrap: anywhere; }
+#toast.show { opacity: .95; }
+#toast.bad { background: var(--bad); color: #fff; }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="dot"></span>
+  <div class="grow">
+    <div id="title">Соединение</div>
+    <div id="sub"></div>
+  </div>
+</header>
+<main>
+  <div class="card"><div class="kv" id="kv"><div>Загрузка…</div><div></div></div></div>
+</main>
+<footer>
+  <button class="primary" id="save" disabled>Сохранить дамп…</button>
+  <button id="copy" disabled>Копировать JSON</button>
+  <span class="spacer"></span>
+  <button id="close">Закрыть</button>
+</footer>
+<div id="toast"></div>
+
+<script>
+"use strict";
+// ---- bridge to the Go side (same protocol as the main window) --------------
+const pending = new Map();
+let seq = 0;
+window.__done = (id, ok, value) => {
+  const p = pending.get(id);
+  if (!p) return;
+  pending.delete(id);
+  ok ? p.resolve(value) : p.reject(new Error(value));
+};
+function call(method, args) {
+  return new Promise((resolve, reject) => {
+    const id = ++seq;
+    pending.set(id, { resolve, reject });
+    const a = args === undefined ? "" : JSON.stringify(args);
+    if (window.__send) {
+      window.__send(id, method, a);
+    } else {
+      fetch("/call", { method: "POST", body: JSON.stringify({ id, method, args: a }) })
+        .then(r => r.json()).then(r => window.__done(id, r.ok, r.value))
+        .catch(e => window.__done(id, false, String(e)));
+    }
+  });
+}
+// native calls a window-only binding (save dialog) that replies via __done.
+function native(fn, ...args) {
+  return new Promise((resolve, reject) => {
+    const id = ++seq;
+    pending.set(id, { resolve, reject });
+    window[fn](id, ...args);
+  });
+}
+
+// ---- helpers ---------------------------------------------------------------
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+function bytes(n) {
+  n = n || 0;
+  const u = ["Б", "КБ", "МБ", "ГБ", "ТБ"];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i === 0 ? n : n.toFixed(n < 10 ? 2 : n < 100 ? 1 : 0)) + " " + u[i];
+}
+function duration(ms) {
+  let s = Math.max(0, Math.floor(ms / 1000));
+  const d = Math.floor(s / 86400); s %= 86400;
+  const h = Math.floor(s / 3600); s %= 3600;
+  const m = Math.floor(s / 60); s %= 60;
+  if (d) return `${d} д ${h} ч`;
+  if (h) return `${h} ч ${m} мин`;
+  if (m) return `${m} мин ${s} с`;
+  return `${s} с`;
+}
+let toastTimer;
+function toast(msg, bad) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.className = "show" + (bad ? " bad" : "");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.className = "", bad ? 6000 : 4000);
+}
+const KINDS = {
+  "amneziawg": "AmneziaWG", "wireguard": "WireGuard", "vless-reality": "VLESS REALITY",
+  "vless-tls": "VLESS TLS", "vless-plain": "VLESS (без шифрования)", "openvpn": "OpenVPN",
+  "socks": "SOCKS5", "http-proxy": "HTTP-прокси", "shadowsocks": "Shadowsocks", "ssh": "SSH",
+  "hysteria2": "Hysteria 2", "vmess": "VMess", "trojan": "Trojan",
+};
+const SOURCES = { sni: "из TLS SNI", http: "из заголовка HTTP Host", quic: "из QUIC Initial (SNI)", dns: "из DNS-кэша", none: "имя не определено" };
+
+// ---- state -----------------------------------------------------------------
+const flowID = Number(window.__flowID || location.hash.slice(1)) || 0;
+let flow = window.__flowSeed || (window.opener && window.opener.__flowSeeds && window.opener.__flowSeeds[flowID]) || null;
+let active = !!flow;
+let closedAt = null; // Date the flow was first seen missing
+let sample = null;   // {t, down, up} of the previous poll, for the rate
+let rateDown = 0, rateUp = 0;
+let timer = 0;
+function rate(bps) {
+  const bits = (bps || 0) * 8;
+  if (bits < 1e3) return Math.round(bits) + " бит/с";
+  if (bits < 1e6) return (bits / 1e3).toFixed(bits < 1e4 ? 1 : 0) + " Кбит/с";
+  if (bits < 1e9) return (bits / 1e6).toFixed(bits < 1e7 ? 2 : 1) + " Мбит/с";
+  return (bits / 1e9).toFixed(2) + " Гбит/с";
+}
+
+function render() {
+  if (!flow) {
+    $("title").textContent = "Соединение закрыто";
+    $("sub").textContent = `#${flowID}`;
+    $("kv").innerHTML = `<div>Состояние</div><div>Соединение уже закрыто, данных о нём нет.</div>`;
+    return;
+  }
+  const f = flow;
+  const name = f.host || f.dst;
+  document.title = `${name} — TestVPN`;
+  $("title").textContent = name;
+  $("dot").className = "dot" + (active ? " ok" : "");
+  const route = f.route === "tunnel" ? "VPN" : f.route === "direct" ? "напрямую" : f.route;
+  $("sub").innerHTML = `${esc((f.proto || "").toUpperCase())} · <span class="tag ${f.route === "tunnel" ? "tunnel" : ""}">${esc(route)}</span>` +
+    (active ? "" : ` · <span class="tag closed">закрыто</span>`);
+  const started = f.start && !f.start.startsWith("0001") ? new Date(f.start) : null;
+  const rows = [
+    ["Состояние", active ? "активно" : `закрыто${closedAt ? " в " + esc(closedAt.toLocaleTimeString("ru-RU")) : ""} <span class="muted">(последние известные значения)</span>`],
+    ["Протокол", esc((f.proto || "").toUpperCase())],
+    ["Маршрут", esc(route)],
+    ["Транспорт", f.transport ? esc(KINDS[f.transport] || f.transport) : `<span class="muted">—</span>`],
+    ["Хост", f.host ? `<span class="mono">${esc(f.host)}</span> <span class="muted">${esc(SOURCES[f.hostSource] || f.hostSource || "")}</span>` : `<span class="muted">${esc(SOURCES[f.hostSource] || "—")}</span>`],
+    ["Назначение", `<span class="mono">${esc(f.dst)}</span>`],
+    ["Источник", f.src ? `<span class="mono">${esc(f.src)}</span>` : `<span class="muted">—</span>`],
+    ["Начало", started ? esc(started.toLocaleString("ru-RU")) : "—"],
+    ["Длительность", started ? esc(duration((closedAt ? closedAt.getTime() : Date.now()) - started)) : "—"],
+    ["Скорость", active && sample && sample.n > 1 ? `↓ ${rate(rateDown)} &nbsp; ↑ ${rate(rateUp)}` : `<span class="muted">—</span>`],
+    ["Получено ↓", `${bytes(f.down)} <span class="muted">(${(f.down || 0).toLocaleString("ru-RU")} Б)</span>`],
+    ["Отправлено ↑", `${bytes(f.up)} <span class="muted">(${(f.up || 0).toLocaleString("ru-RU")} Б)</span>`],
+    ["ID", `<span class="mono">${esc(f.id)}</span>`],
+  ];
+  $("kv").innerHTML = rows.map(([k, v]) => `<div>${k}</div><div>${v}</div>`).join("");
+  $("save").disabled = $("copy").disabled = false;
+}
+
+async function poll() {
+  let f;
+  try { f = await call("flow", { ID: flowID }); } catch { return; }
+  const t = performance.now();
+  if (f) {
+    // The first poll only sets the base: the seed's time is unknown.
+    if (sample) {
+      const dt = (t - sample.t) / 1000;
+      if (dt > 0) {
+        rateDown = Math.max(0, f.down - sample.down) / dt;
+        rateUp = Math.max(0, f.up - sample.up) / dt;
+      }
+    }
+    sample = { t, down: f.down, up: f.up, n: (sample ? sample.n : 0) + 1 };
+    flow = f; active = true;
+  } else {
+    if (flow && active) closedAt = new Date();
+    active = false; // flow IDs are never reused: stop asking
+    rateDown = rateUp = 0;
+    clearInterval(timer);
+  }
+  render();
+}
+
+async function dump() {
+  return call("flowDump", { Flow: flow, Active: active, ClosedAt: closedAt ? closedAt.toISOString() : undefined });
+}
+
+$("save").addEventListener("click", async () => {
+  try {
+    const d = await dump();
+    if (window.__save) {
+      const path = await native("__save", d.name, d.text);
+      if (path) toast("Сохранено: " + path);
+    } else {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([d.text], { type: "application/json" }));
+      a.download = d.name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }
+  } catch (e) { toast(e.message, true); }
+});
+$("copy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText((await dump()).text); toast("JSON скопирован"); }
+  catch (e) { toast(e.message, true); }
+});
+$("close").addEventListener("click", () => window.__close ? window.__close() : window.close());
+document.addEventListener("keydown", e => { if (e.key === "Escape") $("close").click(); });
+
+render();
+timer = setInterval(poll, 1000);
+poll();
+</script>
+</body>
+</html>

@@ -35,6 +35,10 @@ func main() {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		io.WriteString(w, gui.Page)
 	})
+	http.HandleFunc("/flow", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		io.WriteString(w, gui.FlowPage)
+	})
 	http.HandleFunc("/call", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Method string `json:"method"`

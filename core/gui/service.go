@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/eermolaev/test-vpn/core/daemon"
+	"github.com/eermolaev/test-vpn/core/flowrouter"
 	"github.com/eermolaev/test-vpn/core/ipc"
 	"github.com/eermolaev/test-vpn/core/tui"
 )
@@ -22,6 +23,13 @@ import (
 //
 //go:embed web/index.html
 var Page string
+
+// FlowPage is the window with the details of one connection. The opener
+// tells it which flow to show by setting window.__flowID (or, in a browser,
+// the #id in the address).
+//
+//go:embed web/flow.html
+var FlowPage string
 
 // Autostart starts the window at logon (per user). Nil hides the option.
 type Autostart interface {
@@ -36,6 +44,9 @@ type Service struct {
 	// Dial connects to the daemon; the returned func closes the connection.
 	Dial      func() (tui.Backend, func(), error)
 	Autostart Autostart
+	// OpenFlow opens the detail window of a connection. Nil: the page opens
+	// the details itself (browser preview).
+	OpenFlow func(f flowrouter.FlowInfo) error
 
 	mu      sync.Mutex
 	be      tui.Backend
@@ -103,6 +114,33 @@ func (s *Service) Call(ctx context.Context, method string, args json.RawMessage)
 			return nil, errors.New("autostart is not supported here")
 		}
 		return nil, s.Autostart.SetEnabled(a.On)
+	case "openFlow":
+		var a struct{ Flow flowrouter.FlowInfo }
+		if err := decode(args, &a); err != nil {
+			return nil, err
+		}
+		if s.OpenFlow == nil {
+			return nil, ErrNoWindows
+		}
+		return nil, s.OpenFlow(a.Flow)
+	case "flowDump":
+		var a struct {
+			Flow     flowrouter.FlowInfo
+			Active   bool
+			ClosedAt time.Time // when the page saw the flow close
+		}
+		if err := decode(args, &a); err != nil {
+			return nil, err
+		}
+		now := time.Now()
+		closed := time.Time{}
+		if !a.Active {
+			closed = a.ClosedAt
+			if closed.IsZero() {
+				closed = now
+			}
+		}
+		return FlowDumpFile{Name: tui.FlowDumpName(a.Flow, now), Text: string(tui.MarshalFlowDump(a.Flow, closed, now))}, nil
 	}
 	be, err := s.backend()
 	if err != nil {
@@ -126,6 +164,21 @@ func (s *Service) call(ctx context.Context, be tui.Backend, method string, args 
 			a.Limit = 100
 		}
 		return be.Flows(a.Limit)
+	case "flow":
+		var a struct{ ID uint64 }
+		if err := decode(args, &a); err != nil {
+			return nil, err
+		}
+		all, err := be.Flows(0)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range all {
+			if f.ID == a.ID {
+				return &f, nil
+			}
+		}
+		return nil, nil // closed
 	case "logs":
 		var a struct{ After uint64 }
 		if err := decode(args, &a); err != nil {
@@ -187,6 +240,15 @@ func (s *Service) call(ctx context.Context, be tui.Backend, method string, args 
 		return be.Check(ctx, st, len(set.Exclusions)), nil
 	}
 	return nil, fmt.Errorf("unknown call %q", method)
+}
+
+// ErrNoWindows is returned by openFlow when the host cannot open windows.
+var ErrNoWindows = errors.New("separate windows are not supported here")
+
+// FlowDumpFile is a connection dump ready to be saved.
+type FlowDumpFile struct {
+	Name string `json:"name"` // suggested file name
+	Text string `json:"text"`
 }
 
 func decode(args json.RawMessage, v any) error {
