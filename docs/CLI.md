@@ -91,7 +91,8 @@ colour shows the state (grey: off, amber: connecting, green: connected, red:
 failed and blocked). It covers the dashboard: connect, traffic and
 connections (with a filter; a click on a connection opens its details in a
 separate window with the program that opened it; *Save dump…* writes them
-as JSON, *Copy JSON* puts them on the clipboard), profiles (import,
+as JSON, *Copy JSON* puts them on the clipboard; *Exclude* in a row, or
+*Exclude from VPN…* in the details, adds its site to the exclusions), profiles (import,
 rename, expected country, transport), exclusions and settings, the exit
 check and the service log. It needs the
 Microsoft Edge WebView2 Runtime, which Windows 11 includes.
@@ -227,7 +228,8 @@ log (TCP, handshake, a DNS query through the server).
 | `x` | check exit IP, country and leaks |
 | `↑ ↓` | select a connection (also `PgUp`/`PgDn`, `Home`/`End`) |
 | `/` or `f` | filter connections: every word must match the host, an address, the protocol (`tcp`, `udp`, `quic`), the route (`tunnel`, `direct`), the transport or the program; `enter` keeps the filter, `esc` clears it |
-| `enter` | details of the selected connection: the program that opened it, addresses, how the host name was learned, transport, bytes, current rate; `w` saves them as a JSON dump (the file name is editable, default in `~/Downloads`), `c` copies the dump to the clipboard |
+| `enter` | details of the selected connection: the program that opened it, addresses, how the host name was learned, transport, bytes, current rate; `w` saves them as a JSON dump (the file name is editable, default in `~/Downloads`), `c` copies the dump to the clipboard, `a` excludes the site |
+| `a` | exclude the selected connection's site from the VPN: pick its host, the site's domain (default) or the IPv4 address; new connections to it bypass the VPN |
 | `?` | help |
 | `q` | quit the dashboard (the VPN keeps running) |
 

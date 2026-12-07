@@ -132,7 +132,7 @@ func (m *Model) footer(w int) string {
 	keys := []struct{ k, label string }{
 		{"c", connectLabel(m.status.Connected)}, {"r", "reconnect"}, {"p", "profiles"}, {"e", "exclusions"},
 		{"v", "vpn list"}, {"s", "settings"}, {"x", "check exit"}, {"?", "help"}, {"q", "quit"},
-		{"/", "filter"}, {"enter", "details"},
+		{"/", "filter"}, {"enter", "details"}, {"a", "exclude"},
 	}
 	var parts []string
 	for _, k := range keys {

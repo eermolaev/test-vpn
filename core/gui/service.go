@@ -216,6 +216,34 @@ func (s *Service) call(ctx context.Context, be tui.Backend, method string, args 
 		return nil, be.Reconnect()
 	case "settings":
 		return be.Settings()
+	case "exclusionChoices":
+		var a struct{ Flow flowrouter.FlowInfo }
+		if err := decode(args, &a); err != nil {
+			return nil, err
+		}
+		set, err := be.Settings()
+		if err != nil {
+			return nil, err
+		}
+		ch, def := tui.ExclusionChoices(set, a.Flow)
+		return struct {
+			Choices []tui.ExclusionChoice `json:"choices"`
+			Default int                   `json:"default"`
+		}{ch, def}, nil
+	case "addExclusion":
+		var a struct{ Rule string }
+		if err := decode(args, &a); err != nil {
+			return nil, err
+		}
+		set, err := be.Settings()
+		if err != nil {
+			return nil, err
+		}
+		set, check, err := tui.AddExclusion(set, a.Rule)
+		if err != nil {
+			return nil, err
+		}
+		return check, be.SetSettings(set)
 	case "setSettings":
 		var a daemon.Settings
 		if err := decode(args, &a); err != nil {

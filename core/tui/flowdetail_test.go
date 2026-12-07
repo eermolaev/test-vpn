@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eermolaev/test-vpn/core/daemon"
 	"github.com/eermolaev/test-vpn/core/flowrouter"
 	"github.com/eermolaev/test-vpn/core/procinfo"
 )
@@ -177,5 +178,87 @@ func TestFlowDialogRateAndClose(t *testing.T) {
 	}
 	if got := d.endTime(t0.Add(time.Hour)).Sub(f.Start); got != 63*time.Second {
 		t.Fatalf("age %v, want 63s", got)
+	}
+}
+
+func TestExclusionChoices(t *testing.T) {
+	s := daemon.Settings{Exclusions: []string{"bank.example"}}
+	names := func(ch []ExclusionChoice) []string {
+		var out []string
+		for _, c := range ch {
+			out = append(out, c.Rule)
+		}
+		return out
+	}
+	ch, def := ExclusionChoices(s, flowrouter.FlowInfo{Host: "cs3.pikabu.ru", Dst: "91.228.153.1:443"})
+	if got := strings.Join(names(ch), " "); got != "cs3.pikabu.ru pikabu.ru 91.228.153.1" || def != 1 {
+		t.Fatalf("choices %q default %d", got, def)
+	}
+	// Public suffixes are never offered; IPv6 destinations cannot be excluded.
+	ch, def = ExclusionChoices(s, flowrouter.FlowInfo{Host: "news.bbc.co.uk", Dst: "[2a04::1]:443"})
+	if got := strings.Join(names(ch), " "); got != "news.bbc.co.uk bbc.co.uk" || def != 1 {
+		t.Fatalf("choices %q default %d", got, def)
+	}
+	ch, _ = ExclusionChoices(s, flowrouter.FlowInfo{Host: "app.github.io", Dst: "185.199.108.1:443"})
+	if got := strings.Join(names(ch), " "); got != "app.github.io 185.199.108.1" {
+		t.Fatalf("choices %q", got)
+	}
+	// Covered and protected rules are shown but blocked; the default moves
+	// to one that can be added.
+	ch, def = ExclusionChoices(s, flowrouter.FlowInfo{Host: "online.bank.example", Dst: "203.0.113.50:443"})
+	if !ch[0].Blocked || !ch[1].Blocked || ch[1].Code != "covered" || ch[1].By != "bank.example" || def != 2 {
+		t.Fatalf("covered: %+v default %d", ch, def)
+	}
+	ch, _ = ExclusionChoices(s, flowrouter.FlowInfo{Host: "api.ipify.org", Dst: "1.2.3.4:443"})
+	if !ch[0].Blocked || !strings.Contains(ch[0].Note, "self-check") {
+		t.Fatalf("protected: %+v", ch)
+	}
+
+	// Adding: appended in canonical form; the VPN list may still win.
+	s2, c, err := AddExclusion(daemon.Settings{VPNOnly: []string{"music.pikabu.ru"}}, "Pikabu.RU")
+	if err != nil || strings.Join(s2.Exclusions, ",") != "pikabu.ru" || c.Note != "" {
+		t.Fatalf("add: %v %+v %v", s2.Exclusions, c, err)
+	}
+	_, c, err = AddExclusion(daemon.Settings{VPNOnly: []string{"pikabu.ru"}}, "pikabu.ru")
+	if err != nil || c.Code != "vpnlist" {
+		t.Fatalf("vpn list wins: %+v %v", c, err)
+	}
+	if _, _, err := AddExclusion(s, "www.bank.example"); err == nil {
+		t.Fatal("a covered host must be refused")
+	}
+}
+
+func TestExcludeFromConnections(t *testing.T) {
+	be := connectedBackend()
+	m := New(be)
+	exec(m, m.Init(), 0)
+
+	// From the list: the youtube flow is first; the default is youtube.com.
+	run(m, key("a"))
+	d, ok := m.dialog.(*excludeDialog)
+	if !ok || d.choices[d.cursor].Rule != "youtube.com" {
+		t.Fatalf("dialog %#v", m.dialog)
+	}
+	text := checkGeometry(t, m, 120, 40)
+	for _, want := range []string{"exclude from vpn", "www.youtube.com", "youtube.com", "142.250.1.1"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q\n%s", want, text)
+		}
+	}
+	run(m, key("enter"))
+	if m.dialog != nil || strings.Join(be.settings.Exclusions, ",") != "bank.example,youtube.com" {
+		t.Fatalf("after add: dialog=%v exclusions=%v", m.dialog, be.settings.Exclusions)
+	}
+
+	// From the details, Russian layout: back to the details afterwards.
+	run(m, key("enter"))
+	fd := m.dialog.(*flowDialog)
+	run(m, key("ф"))
+	if _, ok := m.dialog.(*excludeDialog); !ok {
+		t.Fatalf("a in the details: %#v", m.dialog)
+	}
+	run(m, key("esc"))
+	if m.dialog != fd {
+		t.Fatal("esc must return to the details")
 	}
 }

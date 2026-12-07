@@ -46,6 +46,16 @@ main { flex: 1; overflow: auto; padding: 16px 20px; }
 .tag.closed { color: var(--warn); }
 footer { display: flex; gap: 8px; padding: 12px 20px; background: var(--panel); border-top: 1px solid var(--line); }
 footer .spacer { flex: 1; }
+dialog.excl { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); padding: 18px 20px; width: min(520px, calc(100vw - 32px)); }
+dialog.excl::backdrop { background: rgba(0, 0, 0, .4); }
+dialog.excl h3 { margin: 0 0 6px; font-size: 16px; }
+dialog.excl .opts { display: grid; gap: 6px; margin: 14px 0; }
+dialog.excl label { display: flex; gap: 8px; align-items: baseline; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); cursor: pointer; }
+dialog.excl label.blocked { opacity: .55; cursor: default; }
+dialog.excl .rule { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; overflow-wrap: anywhere; }
+dialog.excl .note { font-size: 12px; color: var(--muted); }
+dialog.excl .note.warn { color: var(--warn); }
+dialog.excl .actions { display: flex; gap: 8px; justify-content: flex-end; }
 #toast { position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 9px 16px; border-radius: 8px; max-width: 90%; opacity: 0; pointer-events: none; transition: opacity .2s; overflow-wrap: anywhere; }
 #toast.show { opacity: .95; }
 #toast.bad { background: var(--bad); color: #fff; }
@@ -65,9 +75,17 @@ footer .spacer { flex: 1; }
 <footer>
   <button class="primary" id="save" disabled>Сохранить дамп…</button>
   <button id="copy" disabled>Копировать JSON</button>
+  <button id="exclude" disabled>Исключить из VPN…</button>
   <span class="spacer"></span>
   <button id="close">Закрыть</button>
 </footer>
+<dialog class="excl" id="exclDlg">
+  <h3>Исключить из VPN</h3>
+  <div class="muted" style="font-size:13px">Трафик к выбранному домену или адресу пойдёт мимо VPN и увидит ваш настоящий IP. Правило действует для новых соединений, открытые сохраняют свой маршрут.</div>
+  <div class="note warn" id="exclDirect" hidden style="margin-top:8px">Это соединение уже идёт напрямую.</div>
+  <div class="opts" id="exclOpts"></div>
+  <div class="actions"><button type="button" id="exclCancel">Отмена</button><button type="button" class="primary" id="exclAdd">Добавить в исключения</button></div>
+</dialog>
 <div id="toast"></div>
 
 <script>
@@ -197,7 +215,7 @@ function render() {
     ["ID", `<span class="mono">${esc(f.id)}</span>`],
   ];
   $("kv").innerHTML = rows.map(([k, v]) => `<div>${k}</div><div>${v}</div>`).join("");
-  $("save").disabled = $("copy").disabled = false;
+  $("save").disabled = $("copy").disabled = $("exclude").disabled = false;
 }
 
 async function poll() {
@@ -247,8 +265,47 @@ $("copy").addEventListener("click", async () => {
   try { await navigator.clipboard.writeText((await dump()).text); toast("JSON скопирован"); }
   catch (e) { toast(e.message, true); }
 });
+// ---- exclude a connection's site from the VPN (same rules as tui.ExclusionChoices)
+const EXCL_NOTES = {
+  covered: c => "уже исключено правилом " + c.by,
+  protected: () => "адрес самопроверки: всегда через VPN",
+  vpnlist: () => "в списке VPN есть более точное правило — трафик останется в VPN",
+};
+function exclNote(c) { return (EXCL_NOTES[c.code] || (() => c.note || ""))(c); }
+function exclKind(rule, host) {
+  if (rule === host) return "этот хост и его поддомены";
+  if (/^[0-9.]+$/.test(rule)) return "этот адрес, под любым именем";
+  return "весь " + rule;
+}
+async function excludeFlow(f) {
+  let r;
+  try { r = await call("exclusionChoices", { Flow: f }); } catch (e) { toast(e.message, true); return; }
+  const ch = r.choices || [];
+  if (!ch.length) { toast("Нечего исключать: не известны ни имя хоста, ни IPv4-адрес", true); return; }
+  $("exclDirect").hidden = f.route !== "direct";
+  $("exclOpts").innerHTML = ch.map((c, i) => `<label class="${c.blocked ? "blocked" : ""}">
+      <input type="radio" name="excl" value="${i}" ${i === r.default ? "checked" : ""} ${c.blocked ? "disabled" : ""}>
+      <span><span class="rule">${esc(c.rule)}</span> <span class="note">· ${esc(exclKind(c.rule, f.host))}</span>
+      ${c.note ? `<br><span class="note ${c.blocked ? "" : "warn"}">${esc(exclNote(c))}</span>` : ""}</span></label>`).join("");
+  $("exclAdd").disabled = ch.every(c => c.blocked);
+  $("exclAdd").onclick = async () => {
+    const sel = document.querySelector('input[name="excl"]:checked');
+    if (!sel) return;
+    const rule = ch[Number(sel.value)].rule;
+    try {
+      const res = await call("addExclusion", { Rule: rule });
+      $("exclDlg").close();
+      const note = res && res.code ? " — " + exclNote(res) : "";
+      toast(`${rule} добавлен в исключения${note}`, !!note);
+      if (typeof afterExclude === "function") afterExclude();
+    } catch (e) { toast(e.message, true); }
+  };
+  $("exclDlg").showModal();
+}
+$("exclCancel").addEventListener("click", () => $("exclDlg").close());
+$("exclude").addEventListener("click", () => flow && excludeFlow(flow));
 $("close").addEventListener("click", () => window.__close ? window.__close() : window.close());
-document.addEventListener("keydown", e => { if (e.key === "Escape") $("close").click(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("exclDlg").open) $("close").click(); });
 
 render();
 timer = setInterval(poll, 1000);

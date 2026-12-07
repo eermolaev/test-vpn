@@ -108,6 +108,18 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .finding.info { border-color: var(--accent); }
 
 #log { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; white-space: pre-wrap; word-break: break-all; margin: 0; max-height: calc(100vh - 230px); overflow: auto; }
+dialog.excl { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); padding: 18px 20px; width: min(520px, calc(100vw - 32px)); }
+dialog.excl::backdrop { background: rgba(0, 0, 0, .4); }
+dialog.excl h3 { margin: 0 0 6px; font-size: 16px; }
+dialog.excl .opts { display: grid; gap: 6px; margin: 14px 0; }
+dialog.excl label { display: flex; gap: 8px; align-items: baseline; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); cursor: pointer; }
+dialog.excl label.blocked { opacity: .55; cursor: default; }
+dialog.excl .rule { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; overflow-wrap: anywhere; }
+dialog.excl .note { font-size: 12px; color: var(--muted); }
+dialog.excl .note.warn { color: var(--warn); }
+dialog.excl .actions { display: flex; gap: 8px; justify-content: flex-end; }
+#flows button.excl-btn { padding: 1px 8px; font-size: 12px; visibility: hidden; }
+#flows tr[data-id]:hover button.excl-btn, #flows tr[data-id]:focus-within button.excl-btn { visibility: visible; }
 #toast { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 9px 16px; border-radius: 8px; max-width: 80%; opacity: 0; pointer-events: none; transition: opacity .2s; }
 #toast.show { opacity: .95; }
 #toast.bad { background: var(--bad); color: #fff; }
@@ -160,7 +172,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
       </div>
       <div class="flows-wrap" style="margin-top:10px">
         <table>
-          <thead><tr><th>Протокол</th><th>Адрес</th><th>Маршрут</th><th class="num">↓</th><th class="num">↑</th><th class="num">Время</th></tr></thead>
+          <thead><tr><th>Протокол</th><th>Адрес</th><th>Маршрут</th><th class="num">↓</th><th class="num">↑</th><th class="num">Время</th><th></th></tr></thead>
           <tbody id="flows"></tbody>
         </table>
       </div>
@@ -279,6 +291,13 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     </div>
   </section>
 </main>
+<dialog class="excl" id="exclDlg">
+  <h3>Исключить из VPN</h3>
+  <div class="muted" style="font-size:13px">Трафик к выбранному домену или адресу пойдёт мимо VPN и увидит ваш настоящий IP. Правило действует для новых соединений, открытые сохраняют свой маршрут.</div>
+  <div class="note warn" id="exclDirect" hidden style="margin-top:8px">Это соединение уже идёт напрямую.</div>
+  <div class="opts" id="exclOpts"></div>
+  <div class="actions"><button type="button" id="exclCancel">Отмена</button><button type="button" class="primary" id="exclAdd">Добавить в исключения</button></div>
+</dialog>
 <div id="toast"></div>
 
 <script>
@@ -547,8 +566,9 @@ function renderFlows() {
       <td class="host" title="${esc(f.dst)}">${esc(f.host || f.dst)}</td>
       <td><span class="tag ${f.route === "tunnel" ? "tunnel" : ""}">${f.route === "tunnel" ? "VPN" : "напрямую"}</span></td>
       <td class="num">${bytes(f.down)}</td><td class="num">${bytes(f.up)}</td>
-      <td class="num">${esc(since(f.start))}</td></tr>`).join("")
-    : `<tr><td colspan="6" class="muted">${lastFlows.length ? "Нет соединений, подходящих под фильтр" : "Нет активных соединений"}</td></tr>`;
+      <td class="num">${esc(since(f.start))}</td>
+      <td><button class="excl-btn" data-excl="${f.id}" title="Пустить этот сайт мимо VPN">Исключить</button></td></tr>`).join("")
+    : `<tr><td colspan="7" class="muted">${lastFlows.length ? "Нет соединений, подходящих под фильтр" : "Нет активных соединений"}</td></tr>`;
 }
 async function pollFlows() {
   if (tab !== "overview") return;
@@ -576,13 +596,60 @@ $("flowFilter").addEventListener("keydown", e => {
   if (e.key === "Escape") { e.target.value = ""; renderFlows(); }
 });
 $("flows").addEventListener("click", e => {
+  const b = e.target.closest("button[data-excl]");
+  if (b) {
+    const f = lastFlows.find(f => f.id === Number(b.dataset.excl));
+    if (f) excludeFlow(f);
+    return;
+  }
   const tr = e.target.closest("tr[data-id]");
   if (tr) openFlow(Number(tr.dataset.id));
 });
 $("flows").addEventListener("keydown", e => {
   const tr = e.target.closest("tr[data-id]");
-  if (tr && e.key === "Enter") openFlow(Number(tr.dataset.id));
+  if (tr && e.key === "Enter" && !e.target.closest("button")) openFlow(Number(tr.dataset.id));
 });
+// ---- exclude a connection's site from the VPN (same rules as tui.ExclusionChoices)
+const EXCL_NOTES = {
+  covered: c => "уже исключено правилом " + c.by,
+  protected: () => "адрес самопроверки: всегда через VPN",
+  vpnlist: () => "в списке VPN есть более точное правило — трафик останется в VPN",
+};
+function exclNote(c) { return (EXCL_NOTES[c.code] || (() => c.note || ""))(c); }
+function exclKind(rule, host) {
+  if (rule === host) return "этот хост и его поддомены";
+  if (/^[0-9.]+$/.test(rule)) return "этот адрес, под любым именем";
+  return "весь " + rule;
+}
+async function excludeFlow(f) {
+  let r;
+  try { r = await call("exclusionChoices", { Flow: f }); } catch (e) { toast(e.message, true); return; }
+  const ch = r.choices || [];
+  if (!ch.length) { toast("Нечего исключать: не известны ни имя хоста, ни IPv4-адрес", true); return; }
+  $("exclDirect").hidden = f.route !== "direct";
+  $("exclOpts").innerHTML = ch.map((c, i) => `<label class="${c.blocked ? "blocked" : ""}">
+      <input type="radio" name="excl" value="${i}" ${i === r.default ? "checked" : ""} ${c.blocked ? "disabled" : ""}>
+      <span><span class="rule">${esc(c.rule)}</span> <span class="note">· ${esc(exclKind(c.rule, f.host))}</span>
+      ${c.note ? `<br><span class="note ${c.blocked ? "" : "warn"}">${esc(exclNote(c))}</span>` : ""}</span></label>`).join("");
+  $("exclAdd").disabled = ch.every(c => c.blocked);
+  $("exclAdd").onclick = async () => {
+    const sel = document.querySelector('input[name="excl"]:checked');
+    if (!sel) return;
+    const rule = ch[Number(sel.value)].rule;
+    try {
+      const res = await call("addExclusion", { Rule: rule });
+      $("exclDlg").close();
+      const note = res && res.code ? " — " + exclNote(res) : "";
+      toast(`${rule} добавлен в исключения${note}`, !!note);
+      if (typeof afterExclude === "function") afterExclude();
+    } catch (e) { toast(e.message, true); }
+  };
+  $("exclDlg").showModal();
+}
+$("exclCancel").addEventListener("click", () => $("exclDlg").close());
+// The settings page shows the exclusion list: re-read it.
+function afterExclude() { if (typeof loadSettings === "function") loadSettings(); }
+
 
 // ---- profiles --------------------------------------------------------------
 let profiles = [];

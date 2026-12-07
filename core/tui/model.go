@@ -310,6 +310,11 @@ func (m *Model) handleKey(k string) tea.Cmd {
 		if m.sel < len(vis) {
 			m.dialog = newFlowDialog(vis[m.sel])
 		}
+	case "a":
+		vis := m.visibleFlows()
+		if m.sel < len(vis) {
+			m.dialog = newExcludeDialog(m, vis[m.sel], nil)
+		}
 	case "up", "k":
 		m.moveSelection(-1)
 	case "down", "j":

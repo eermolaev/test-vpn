@@ -101,6 +101,9 @@ func (d *flowDialog) Update(m *Model, msg tea.Msg) (bool, tea.Cmd) {
 		return true, nil
 	case "c", "y":
 		return false, d.copyDump(m)
+	case "a":
+		m.dialog = newExcludeDialog(m, d.flow, d)
+		return false, nil
 	case "w", "ctrl+s":
 		d.saving, d.err, d.saved = true, "", ""
 		// The width must be known before the cursor moves to the end, or the
@@ -162,7 +165,7 @@ func (d *flowDialog) View(m *Model, w, h int) string {
 		lines = append(lines, "  "+stTitle.Render("Save JSON dump to:"), "  "+d.path.View(), "",
 			"  "+hints("enter", "save", "esc", "cancel"))
 	default:
-		lines = append(lines, "  "+hints("w", "save dump", "c", "copy dump", "esc", "close"))
+		lines = append(lines, "  "+hints("w", "save dump", "c", "copy dump", "a", "exclude from VPN", "esc", "close"))
 	}
 	if d.saved != "" {
 		lines = append(lines, "", "  "+stOK.Render(d.saved))

@@ -225,6 +225,24 @@ func TestFlowCalls(t *testing.T) {
 	if _, err := call(t, s, "openFlow", map[string]any{"Flow": f}); err != nil || opened.Host != "yandex.ru" {
 		t.Fatalf("openFlow: %v %+v", err, opened)
 	}
+
+	// Exclude the site of a connection.
+	f.Host = "cdn.example.net"
+	res, err = call(t, s, "exclusionChoices", map[string]any{"Flow": f})
+	b, _ := json.Marshal(res)
+	if err != nil || !strings.Contains(string(b), `"rule":"example.net"`) || !strings.Contains(string(b), `"default":1`) {
+		t.Fatalf("exclusionChoices: %s %v", b, err)
+	}
+	if _, err := call(t, s, "addExclusion", map[string]string{"Rule": "example.net"}); err != nil {
+		t.Fatal(err)
+	}
+	set, _ := call(t, s, "settings", nil)
+	if ex := set.(daemon.Settings).Exclusions; ex[len(ex)-1] != "example.net" {
+		t.Fatalf("exclusions %v", ex)
+	}
+	if _, err := call(t, s, "addExclusion", map[string]string{"Rule": "cdn.example.net"}); err == nil || !strings.Contains(err.Error(), "already excluded") {
+		t.Fatalf("covered rule: %v", err)
+	}
 }
 
 func TestFlowPageHasBridge(t *testing.T) {
