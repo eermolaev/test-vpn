@@ -28,6 +28,7 @@ type FakeBackend struct {
 	logs      []daemon.LogLine
 	seq       uint64
 	nextID    int
+	closed    map[uint64]time.Time // flows cut with CloseFlow
 }
 
 // NewFakeBackend returns a fake daemon with two profiles.
@@ -90,10 +91,75 @@ func (f *FakeBackend) Status() (daemon.Status, error) {
 func (f *FakeBackend) Flows(limit int) ([]flowrouter.FlowInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !f.connected {
-		return nil, nil
+	var out []flowrouter.FlowInfo
+	for _, fl := range f.flowsLocked() {
+		if fl.End.IsZero() {
+			out = append(out, fl)
+		}
 	}
-	secs := time.Since(f.since).Seconds()
+	return out, nil
+}
+
+// fakeFlowEvery is how often the fake opens a short connection (to preview
+// the monitor); each lasts a second.
+const fakeFlowEvery = 3 * time.Second
+
+// flowsLocked lists the long connections and the recent short ones.
+func (f *FakeBackend) flowsLocked() []flowrouter.FlowInfo {
+	if !f.connected {
+		return nil
+	}
+	now := time.Now()
+	out := f.longFlows(now.Sub(f.since).Seconds())
+	n := int(now.Sub(f.since) / fakeFlowEvery)
+	for i := max(0, n-50); i < n; i++ {
+		start := f.since.Add(time.Duration(i+1) * fakeFlowEvery)
+		fl := flowrouter.FlowInfo{ID: uint64(100 + i), Proto: "tcp", Dst: "151.101.1.140:443", Src: fmt.Sprintf("10.111.0.2:%d", 53000+i),
+			Host: "telemetry.example.com", HostSource: "sni", Route: "tunnel", Transport: "hysteria2", Start: start, Up: 900, Down: 2400,
+			Process: &procinfo.Process{PID: 512, Name: "Updater", Path: "/usr/local/bin/updater"}}
+		if end := start.Add(time.Second); end.Before(now) {
+			fl.End = end
+		}
+		out = append(out, fl)
+	}
+	for i := range out {
+		if at, ok := f.closed[out[i].ID]; ok && (out[i].End.IsZero() || at.Before(out[i].End)) {
+			out[i].End, out[i].ClosedBy = at, "user"
+		}
+	}
+	return out
+}
+
+func (f *FakeBackend) FlowsSince(after uint64) (daemon.FlowList, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fl := daemon.FlowList{}
+	for _, x := range f.flowsLocked() {
+		fl.Last = max(fl.Last, x.ID)
+		if x.ID > after {
+			fl.Flows = append(fl.Flows, x)
+		}
+	}
+	return fl, nil
+}
+
+func (f *FakeBackend) CloseFlow(id uint64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, x := range f.flowsLocked() {
+		if x.ID == id && x.End.IsZero() {
+			if f.closed == nil {
+				f.closed = map[uint64]time.Time{}
+			}
+			f.closed[id] = time.Now()
+			f.logf("connection %d closed by the user", id)
+			return nil
+		}
+	}
+	return &ipc.RemoteError{Msg: "the connection is already closed"}
+}
+
+func (f *FakeBackend) longFlows(secs float64) []flowrouter.FlowInfo {
 	return []flowrouter.FlowInfo{
 		{ID: 1, Proto: "tcp", Dst: "142.250.74.14:443", Src: "10.111.0.2:52814", Host: "www.youtube.com", HostSource: "sni", Route: "tunnel", Transport: "hysteria2", Start: f.since, Up: int64(secs * 1e5), Down: int64(secs * 2e6),
 			Process: &procinfo.Process{PID: 4812, Name: "Google Chrome Helper", App: "Google Chrome",
@@ -101,7 +167,7 @@ func (f *FakeBackend) Flows(limit int) ([]flowrouter.FlowInfo, error) {
 		{ID: 2, Proto: "quic", Dst: "104.16.0.1:443", Src: "10.111.0.2:61002", Host: "discord.com", HostSource: "quic", Route: "tunnel", Transport: "hysteria2", Start: f.since, Up: 4000, Down: 52000,
 			Process: &procinfo.Process{PID: 977, Name: "Discord", Path: "/Applications/Discord.app/Contents/MacOS/Discord"}},
 		{ID: 3, Proto: "tcp", Dst: "77.88.55.88:443", Src: "10.111.0.2:52990", Host: "yandex.ru", HostSource: "dns", Route: "direct", Start: f.since, Up: 3000, Down: int64(secs * 4e5)},
-	}, nil
+	}
 }
 
 func (f *FakeBackend) Logs(after uint64) ([]daemon.LogLine, error) {

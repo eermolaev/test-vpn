@@ -35,7 +35,7 @@ func newFlowDialog(f flowrouter.FlowInfo) *flowDialog {
 	ti := textinput.New()
 	ti.Prompt = ""
 	ti.CharLimit = 0
-	return &flowDialog{flow: f, active: true, path: ti}
+	return &flowDialog{flow: f, active: f.End.IsZero(), closedAt: f.End, path: ti}
 }
 
 // sync takes the fresh counters of the flow from the latest list and
@@ -47,6 +47,11 @@ func (d *flowDialog) sync(flows []flowrouter.FlowInfo, now time.Time) {
 	for _, f := range flows {
 		if f.ID != d.flow.ID {
 			continue
+		}
+		if !f.End.IsZero() { // a monitor capture keeps closed flows
+			d.flow, d.active, d.closedAt = f, false, f.End
+			d.rateDown, d.rateUp = 0, 0
+			return
 		}
 		// The first sample only sets the base: the snapshot the dialog
 		// opened with has no known time.
@@ -104,6 +109,13 @@ func (d *flowDialog) Update(m *Model, msg tea.Msg) (bool, tea.Cmd) {
 	case "a":
 		m.dialog = newExcludeDialog(m, d.flow, d)
 		return false, nil
+	case "d", "delete":
+		if !d.active {
+			d.err, d.saved = "This connection is already closed", ""
+			return false, nil
+		}
+		m.dialog = &closeFlowDialog{flow: d.flow, parent: d}
+		return false, nil
 	case "w", "ctrl+s":
 		d.saving, d.err, d.saved = true, "", ""
 		// The width must be known before the cursor moves to the end, or the
@@ -128,7 +140,11 @@ func (d *flowDialog) View(m *Model, w, h int) string {
 	}
 	state := stOK.Render("active")
 	if !d.active {
-		state = stWarn.Render("closed") + stDim.Render(" at "+d.closedAt.Local().Format("15:04:05")+" (last known values)")
+		by := ""
+		if f.ClosedBy == "user" {
+			by = " by you"
+		}
+		state = stWarn.Render("closed"+by) + stDim.Render(" at "+d.closedAt.Local().Format("15:04:05")+" (last known values)")
 	}
 	route := fg(colTunnel).Render(f.Route)
 	if f.Route == "direct" {
@@ -144,11 +160,18 @@ func (d *flowDialog) View(m *Model, w, h int) string {
 			stDim.Render("  · open for "+humanDuration(d.endTime(m.now()).Sub(f.Start)))
 	}
 	lines := []string{"",
+		row("program", processView(f.Process)),
+	}
+	if p := f.Process; p != nil && p.Path != "" {
+		lines = append(lines, row("path", stDim.Render(fitLeft(p.Path, w-kw-6))))
+	} else if p == nil && d.active && m.now().Sub(f.Start) < 3*time.Second {
+		lines = append(lines, row("", stDim.Render("looking up the program…")))
+	}
+	lines = append(lines,
 		row("state", state),
 		row("protocol", val(f.Proto)),
 		row("route", route),
 		row("transport", val(f.Transport)),
-		row("program", processView(f.Process)),
 		row("host", host),
 		row("destination", val(f.Dst)),
 		row("source", val(f.Src)),
@@ -158,14 +181,16 @@ func (d *flowDialog) View(m *Model, w, h int) string {
 		row("rate", d.rateView()),
 		row("flow id", stDim.Render(fmt.Sprint(f.ID))),
 		"",
-	}
+	)
 	switch {
 	case d.saving:
 		d.path.SetWidth(pathWidth(w))
 		lines = append(lines, "  "+stTitle.Render("Save JSON dump to:"), "  "+d.path.View(), "",
 			"  "+hints("enter", "save", "esc", "cancel"))
+	case d.active:
+		lines = append(lines, "  "+hints("w", "save dump", "c", "copy dump", "a", "exclude from VPN", "d", "close connection", "esc", "back"))
 	default:
-		lines = append(lines, "  "+hints("w", "save dump", "c", "copy dump", "a", "exclude from VPN", "esc", "close"))
+		lines = append(lines, "  "+hints("w", "save dump", "c", "copy dump", "a", "exclude from VPN", "esc", "back"))
 	}
 	if d.saved != "" {
 		lines = append(lines, "", "  "+stOK.Render(d.saved))
@@ -173,9 +198,9 @@ func (d *flowDialog) View(m *Model, w, h int) string {
 	if d.err != "" {
 		lines = append(lines, "", "  "+stBad.Render(d.err))
 	}
-	name := f.Host
-	if name == "" {
-		name = f.Dst
+	name := flowName(f)
+	if prog := programName(f.Process); prog != "" {
+		name = prog + " → " + name
 	}
 	return box("connection", name, lines, w, min(h, len(lines)+2), boxDialog)
 }
@@ -192,6 +217,28 @@ func (d *flowDialog) copyDump(m *Model) tea.Cmd {
 		d.saved = "Dump copied to the clipboard"
 	}
 	return tea.SetClipboard(text)
+}
+
+// programName is the short name of a connection's program: its app when
+// the executable is a helper inside one, else the executable ("" unknown).
+func programName(p *procinfo.Process) string {
+	switch {
+	case p == nil:
+		return ""
+	case p.App != "":
+		return p.App
+	}
+	return p.Name
+}
+
+// fitLeft shortens s to w cells by dropping its start, so a long path keeps
+// the file name.
+func fitLeft(s string, w int) string {
+	r := []rune(s)
+	if w <= 1 || len(r) <= w {
+		return s
+	}
+	return "…" + string(r[len(r)-w+1:])
 }
 
 // processView shows the program that opened a connection.

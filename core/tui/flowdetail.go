@@ -81,6 +81,14 @@ type FlowDump struct {
 // MarshalFlowDump renders the dump of f as indented JSON. A zero closedAt
 // means the flow is still active.
 func MarshalFlowDump(f flowrouter.FlowInfo, closedAt, now time.Time) []byte {
+	b, _ := json.MarshalIndent(flowDump(f, closedAt, now), "", "  ")
+	return append(b, '\n')
+}
+
+func flowDump(f flowrouter.FlowInfo, closedAt, now time.Time) FlowDump {
+	if closedAt.IsZero() && !f.End.IsZero() {
+		closedAt = f.End
+	}
 	d := FlowDump{DumpedAt: now, Active: closedAt.IsZero(), HostSource: HostSourceText(f.HostSource), Flow: f}
 	end := now
 	if !d.Active {
@@ -90,8 +98,43 @@ func MarshalFlowDump(f flowrouter.FlowInfo, closedAt, now time.Time) []byte {
 	if !f.Start.IsZero() {
 		d.AgeSeconds = end.Sub(f.Start).Round(time.Millisecond).Seconds()
 	}
+	return d
+}
+
+// FlowListDump is the file written when a whole connection list is saved:
+// all active connections, or the connections a monitor captured.
+type FlowListDump struct {
+	DumpedAt time.Time `json:"dumpedAt"`
+	// Kind is "active" (the connections open at DumpedAt) or "monitor".
+	Kind string `json:"kind"`
+	// MonitorStarted/Stopped bound a monitor capture (Stopped is absent while
+	// it was still recording).
+	MonitorStarted *time.Time `json:"monitorStarted,omitempty"`
+	MonitorStopped *time.Time `json:"monitorStopped,omitempty"`
+	Count          int        `json:"count"`
+	Connections    []FlowDump `json:"connections"`
+}
+
+// MarshalFlowListDump renders flows as one indented JSON document. Each
+// connection is closed when its End is set.
+func MarshalFlowListDump(kind string, flows []flowrouter.FlowInfo, started, stopped, now time.Time) []byte {
+	d := FlowListDump{DumpedAt: now, Kind: kind, Count: len(flows), Connections: make([]FlowDump, 0, len(flows))}
+	if !started.IsZero() {
+		d.MonitorStarted = &started
+	}
+	if !stopped.IsZero() {
+		d.MonitorStopped = &stopped
+	}
+	for _, f := range flows {
+		d.Connections = append(d.Connections, flowDump(f, f.End, now))
+	}
 	b, _ := json.MarshalIndent(d, "", "  ")
 	return append(b, '\n')
+}
+
+// FlowListDumpName is the default file name for a list dump.
+func FlowListDumpName(kind string, now time.Time) string {
+	return fmt.Sprintf("testvpn-%s-%s.json", kind, now.Format("20060102-150405"))
 }
 
 // FlowDumpName is the default file name for the dump of f.

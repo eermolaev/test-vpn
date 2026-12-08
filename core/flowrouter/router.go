@@ -272,7 +272,7 @@ func (r *Router) HandleTCP(c *netstack.TCPConn) {
 		r.Stats.TCPTunnel.Add(1)
 	}
 	r.notify(c.Flow, "tcp", d)
-	fe := r.track("tcp", c.Flow, d, eng)
+	fe := r.track("tcp", c.Flow, d, eng, func() { c.Abort(); out.Close() })
 	defer r.untrack(fe)
 	if eng != nil {
 		w := r.Health.watch(eng, dstKey, fe)
@@ -419,7 +419,7 @@ func (r *Router) HandleUDP(c *netstack.UDPConn) {
 	if isQUIC {
 		proto = "quic"
 	}
-	fe := r.track(proto, c.Flow, d, eng)
+	fe := r.track(proto, c.Flow, d, eng, func() { out.Close(); c.SetReadDeadline(time.Now()) })
 	defer r.untrack(fe)
 	for _, p := range pending {
 		if _, err := out.Write(p); err != nil {

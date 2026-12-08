@@ -132,7 +132,7 @@ func (m *Model) footer(w int) string {
 	keys := []struct{ k, label string }{
 		{"c", connectLabel(m.status.Connected)}, {"r", "reconnect"}, {"p", "profiles"}, {"e", "exclusions"},
 		{"v", "vpn list"}, {"s", "settings"}, {"x", "check exit"}, {"?", "help"}, {"q", "quit"},
-		{"/", "filter"}, {"enter", "details"}, {"a", "exclude"},
+		{"/", "filter"}, {"enter", "details"}, {"a", "exclude"}, {"d", "close conn"}, {"m", "monitor"}, {"w", "dump all"},
 	}
 	var parts []string
 	for _, k := range keys {
@@ -425,11 +425,36 @@ func (m *Model) connectionsPanel(w, h int) string {
 	for _, c := range cols {
 		fixed += c + 1
 	}
+	// The program gets a column when there is room for it next to the host.
+	progW := 0
+	if inner-fixed >= 44 {
+		progW = min(22, (inner-fixed)/3)
+		fixed += progW + 1
+	}
 	hostW := min(max(10, inner-fixed), 60) // keep numbers close to the host on wide terminals
-	head := stDim.Render(fmt.Sprintf("%-5s %-7s %-*s %10s %10s %5s", "proto", "route", hostW, "host", "↓", "↑", "age"))
+	headFmt := fmt.Sprintf("%%-5s %%-7s %%-%ds", hostW)
+	head := fmt.Sprintf(headFmt, "proto", "route", "host")
+	if progW > 0 {
+		head += fmt.Sprintf(" %-*s", progW, "program")
+	}
+	head = stDim.Render(head + fmt.Sprintf(" %10s %10s %5s", "↓", "↑", "age"))
 	var lines []string
+	all := m.viewFlows()
 	vis := m.visibleFlows()
-	count := fmt.Sprintf("%d", len(m.flows))
+	title, count := "connections", fmt.Sprintf("%d", len(all))
+	if mo := m.monitor; m.monView && mo != nil {
+		title = "monitor"
+		state := stBad.Render("● rec") + stDim.Render(" since "+mo.started.Local().Format("15:04:05"))
+		keys := hints("m", "stop", "w", "save", "d", "close conn", "esc", "exit monitor")
+		if !mo.recording() {
+			state = stWarn.Render("■ stopped") + stDim.Render(" "+mo.started.Local().Format("15:04:05")+"–"+mo.stopped.Local().Format("15:04:05"))
+			keys = hints("m", "new capture", "w", "save", "esc", "exit monitor")
+		}
+		if mo.dropped > 0 {
+			state += stWarn.Render(fmt.Sprintf("  %d not kept (limit %d)", mo.dropped, monitorLimit))
+		}
+		lines = append(lines, state+"  "+keys)
+	}
 	if m.filtering || m.filter.Value() != "" {
 		label := stKey.Render("/ ")
 		if m.filtering {
@@ -438,7 +463,7 @@ func (m *Model) connectionsPanel(w, h int) string {
 		} else {
 			lines = append(lines, label+stMain.Render(m.filter.Value())+"  "+hints("/", "edit", "esc", "clear"))
 		}
-		count = fmt.Sprintf("%d of %d", len(vis), len(m.flows))
+		count = fmt.Sprintf("%d of %d", len(vis), len(all))
 	}
 	lines = append(lines, head)
 	rows := h - 2 - len(lines)
@@ -446,31 +471,53 @@ func (m *Model) connectionsPanel(w, h int) string {
 	if m.sel >= rows {
 		start = m.sel - rows + 1
 	}
+	now := m.now()
 	for i := start; i < len(vis) && i < start+rows; i++ {
 		f := vis[i]
-		host := f.Host
-		if host == "" {
-			host = f.Dst
+		closed := !f.End.IsZero()
+		text := stMain
+		if closed {
+			text = stDim
 		}
 		route := fg(colTunnel).Render(fmt.Sprintf("%-7s", f.Route))
-		if f.Route == "direct" {
+		switch {
+		case closed:
+			route = stDim.Render(fmt.Sprintf("%-7s", f.Route))
+		case f.Route == "direct":
 			route = fg(colDirect).Render(fmt.Sprintf("%-7s", f.Route))
 		}
-		row := stMain.Render(fmt.Sprintf("%-5s ", f.Proto)) + route + " " +
-			stMain.Render(fit(host, hostW)) +
-			stMain.Render(fmt.Sprintf(" %10s %10s %5s", humanBytes(float64(f.Down)), humanBytes(float64(f.Up)), shortAge(m.now().Sub(f.Start))))
+		age := now.Sub(f.Start)
+		if closed {
+			age = f.End.Sub(f.Start)
+		}
+		row := text.Render(fmt.Sprintf("%-5s ", f.Proto)) + route + " " + text.Render(fit(flowName(f), hostW))
+		if progW > 0 {
+			prog := programName(f.Process)
+			if prog == "" {
+				row += " " + stDim.Render(fit("?", progW))
+			} else {
+				row += " " + text.Render(fit(prog, progW))
+			}
+		}
+		ageText := shortAge(age)
+		if closed {
+			ageText = "×" + ageText
+		}
+		row += text.Render(fmt.Sprintf(" %10s %10s %5s", humanBytes(float64(f.Down)), humanBytes(float64(f.Up)), ageText))
 		if i == m.sel {
 			row = lipgloss.NewStyle().Background(colSelected).Render(fit(row, inner))
 		}
 		lines = append(lines, row)
 	}
 	switch {
-	case len(m.flows) == 0:
+	case len(all) == 0 && m.monView:
+		lines = append(lines, stDim.Render("no new connections yet: they appear here as programs open them"))
+	case len(all) == 0:
 		lines = append(lines, stDim.Render("no active connections"))
 	case len(vis) == 0:
 		lines = append(lines, stDim.Render("no connections match the filter"))
 	}
-	return box("connections", count, lines, w, h, boxConn)
+	return box(title, count, lines, w, h, boxConn)
 }
 
 func (m *Model) logPanel(w, h int) string {

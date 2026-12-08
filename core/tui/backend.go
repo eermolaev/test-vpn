@@ -19,6 +19,11 @@ import (
 type Backend interface {
 	Status() (daemon.Status, error)
 	Flows(limit int) ([]flowrouter.FlowInfo, error)
+	// FlowsSince lists active and recently closed flows newer than ID after;
+	// FlowList.Last is the newest ID so far.
+	FlowsSince(after uint64) (daemon.FlowList, error)
+	// CloseFlow cuts an active connection.
+	CloseFlow(id uint64) error
 	Logs(after uint64) ([]daemon.LogLine, error)
 	Profiles() ([]daemon.ProfileEntry, error)
 	Import(text, into string) (daemon.ProfileEntry, error)
@@ -50,6 +55,15 @@ func (b *IPCBackend) Flows(limit int) ([]flowrouter.FlowInfo, error) {
 	var fl daemon.FlowList
 	err := b.C.Call(daemon.CmdFlows, daemon.FlowsArgs{Limit: limit}, &fl)
 	return fl.Flows, err
+}
+
+func (b *IPCBackend) FlowsSince(after uint64) (fl daemon.FlowList, err error) {
+	err = b.C.Call(daemon.CmdFlowsSince, daemon.FlowsSinceArgs{After: after}, &fl)
+	return
+}
+
+func (b *IPCBackend) CloseFlow(id uint64) error {
+	return b.C.Call(daemon.CmdCloseFlow, daemon.FlowIDArgs{ID: id}, nil)
 }
 
 func (b *IPCBackend) Logs(after uint64) (l []daemon.LogLine, err error) {

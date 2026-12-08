@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"charm.land/bubbles/v2/textinput"
@@ -43,6 +44,11 @@ type Model struct {
 	filter    textinput.Model
 	filtering bool // the filter field has the keyboard
 
+	// monitor captures new connections from a chosen moment; while monView
+	// is set the connection list shows the capture instead of open flows.
+	monitor *monitor
+	monView bool
+
 	dialog   dialog
 	flash    string
 	flashErr bool
@@ -58,9 +64,18 @@ func New(be Backend) *Model {
 	return &Model{be: be, now: time.Now, w: 120, h: 40, filter: fi}
 }
 
+// viewFlows is the connection list before the filter: the open
+// connections, or the monitor capture.
+func (m *Model) viewFlows() []flowrouter.FlowInfo {
+	if m.monView && m.monitor != nil {
+		return m.monitor.list()
+	}
+	return m.flows
+}
+
 // visibleFlows is the connection list after the filter.
 func (m *Model) visibleFlows() []flowrouter.FlowInfo {
-	return FilterFlows(m.flows, m.filter.Value())
+	return FilterFlows(m.viewFlows(), m.filter.Value())
 }
 
 // syncSelection keeps the cursor on the same flow after the list changed,
@@ -125,6 +140,17 @@ type (
 		logs     []daemon.LogLine
 		settings *daemon.Settings
 		profiles []daemon.ProfileEntry
+		since    *daemon.FlowList // monitor capture update
+	}
+	// monitorStartMsg carries the newest flow ID when a capture starts.
+	monitorStartMsg struct {
+		last uint64
+		err  error
+	}
+	// listDumpMsg carries all open connections for a dump.
+	listDumpMsg struct {
+		flows []flowrouter.FlowInfo
+		err   error
 	}
 	opMsg struct {
 		label string
@@ -140,6 +166,10 @@ func tick() tea.Cmd {
 // refresh fetches everything from the daemon in the background.
 func (m *Model) refresh(full bool) tea.Cmd {
 	be, after := m.be, m.lastLog
+	monAfter, mon := uint64(0), m.monitor != nil && m.monitor.recording()
+	if mon {
+		monAfter = m.monitor.after
+	}
 	return func() tea.Msg {
 		u := updateMsg{}
 		u.status, u.err = be.Status()
@@ -148,6 +178,11 @@ func (m *Model) refresh(full bool) tea.Cmd {
 		}
 		u.flows, _ = be.Flows(200)
 		u.logs, _ = be.Logs(after)
+		if mon {
+			if fl, err := be.FlowsSince(monAfter); err == nil {
+				u.since = &fl
+			}
+		}
 		if full {
 			if s, err := be.Settings(); err == nil {
 				u.settings = &s
@@ -222,12 +257,41 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.profiles != nil {
 				m.profiles = msg.profiles
 			}
+			if msg.since != nil && m.monitor != nil && m.monitor.recording() {
+				m.monitor.merge(*msg.since, m.now())
+			}
 			m.syncSelection()
 			if d, ok := m.dialog.(*flowDialog); ok {
-				d.sync(m.flows, m.now())
+				d.sync(m.viewFlows(), m.now())
 			}
 		}
 		return m, nil
+	case monitorStartMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.setFlash("monitor: "+msg.err.Error(), true)
+			return m, nil
+		}
+		m.monitor, m.monView = newMonitor(msg.last, m.now()), true
+		m.sel, m.selID = 0, 0
+		m.setFlash("monitor started: new connections are listed as they open", false)
+		return m, m.refresh(false)
+	case listDumpMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.setFlash("dump: "+msg.err.Error(), true)
+			return m, nil
+		}
+		flows := FilterFlows(msg.flows, m.filter.Value())
+		now := m.now()
+		what := "all open connections"
+		if m.filter.Value() != "" {
+			what = "open connections matching “" + m.filter.Value() + "”"
+		}
+		d, cmd := newListDumpDialog(m, MarshalFlowListDump("active", flows, time.Time{}, time.Time{}, now),
+			len(flows), what, FlowListDumpName("connections", now))
+		m.dialog = d
+		return m, cmd
 	case opMsg:
 		m.busy = ""
 		if msg.err != nil {
@@ -301,10 +365,40 @@ func (m *Model) handleKey(k string) tea.Cmd {
 		m.filtering = true
 		return m.filter.Focus()
 	case "esc":
-		if m.filter.Value() != "" {
+		switch {
+		case m.filter.Value() != "":
 			m.filter.SetValue("")
-			m.syncSelection()
+		case m.monView:
+			m.monView, m.monitor = false, nil
+			m.sel, m.selID = 0, 0
+			m.setFlash("monitor closed", false)
 		}
+		m.syncSelection()
+	case "m":
+		switch {
+		case m.monitor != nil && m.monitor.recording():
+			m.monitor.stop(m.now())
+			m.setFlash(fmt.Sprintf("monitor stopped: %s captured (w saves them, m starts again, esc closes)",
+				plural(len(m.monitor.flows), "connection")), false)
+			return nil
+		}
+		m.busy = "starting monitor"
+		be := m.be
+		return func() tea.Msg {
+			fl, err := be.FlowsSince(^uint64(0))
+			return monitorStartMsg{last: fl.Last, err: err}
+		}
+	case "d", "delete":
+		vis := m.visibleFlows()
+		if m.sel < len(vis) {
+			if !vis[m.sel].End.IsZero() {
+				m.setFlash("this connection is already closed", true)
+				return nil
+			}
+			m.dialog = &closeFlowDialog{flow: vis[m.sel]}
+		}
+	case "w":
+		return m.dumpList()
 	case "enter":
 		vis := m.visibleFlows()
 		if m.sel < len(vis) {
@@ -324,11 +418,35 @@ func (m *Model) handleKey(k string) tea.Cmd {
 	case "pgdown":
 		m.moveSelection(10)
 	case "home":
-		m.moveSelection(-len(m.flows))
+		m.moveSelection(-len(m.viewFlows()))
 	case "end":
-		m.moveSelection(len(m.flows))
+		m.moveSelection(len(m.viewFlows()))
 	}
 	return nil
+}
+
+// dumpList opens the save dialog for the connections in view (after the
+// filter): the monitor capture, or every open connection (not only the 200
+// busiest the list shows), fetched first.
+func (m *Model) dumpList() tea.Cmd {
+	if m.monView && m.monitor != nil {
+		mo, now := m.monitor, m.now()
+		flows := m.visibleFlows()
+		what := "monitor capture since " + mo.started.Local().Format("15:04:05")
+		if m.filter.Value() != "" {
+			what += ", filter “" + m.filter.Value() + "”"
+		}
+		d, cmd := newListDumpDialog(m, MarshalFlowListDump("monitor", flows, mo.started, mo.stopped, now),
+			len(flows), what, FlowListDumpName("monitor", now))
+		m.dialog = d
+		return cmd
+	}
+	m.busy = "reading connections"
+	be := m.be
+	return func() tea.Msg {
+		flows, err := be.Flows(0)
+		return listDumpMsg{flows: flows, err: err}
+	}
 }
 
 func (m *Model) View() tea.View {

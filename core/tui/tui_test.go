@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"strings"
 	"testing"
@@ -27,10 +28,25 @@ type fakeBackend struct {
 	calls     []string
 	imported  string
 	statusErr error
+	last      uint64 // FlowList.Last reported by FlowsSince
 }
 
 func (f *fakeBackend) Status() (daemon.Status, error)           { return f.st, f.statusErr }
 func (f *fakeBackend) Flows(int) ([]flowrouter.FlowInfo, error) { return f.flows, nil }
+func (f *fakeBackend) FlowsSince(after uint64) (daemon.FlowList, error) {
+	f.calls = append(f.calls, fmt.Sprintf("since:%d", after))
+	fl := daemon.FlowList{Last: f.last}
+	for _, x := range f.flows {
+		if x.ID > after {
+			fl.Flows = append(fl.Flows, x)
+		}
+	}
+	return fl, nil
+}
+func (f *fakeBackend) CloseFlow(id uint64) error {
+	f.calls = append(f.calls, fmt.Sprintf("close:%d", id))
+	return nil
+}
 func (f *fakeBackend) Logs(after uint64) ([]daemon.LogLine, error) {
 	if after > 0 {
 		return nil, nil

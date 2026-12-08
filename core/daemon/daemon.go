@@ -16,6 +16,7 @@ import (
 	"github.com/eermolaev/test-vpn/core/direct"
 	"github.com/eermolaev/test-vpn/core/engine"
 	"github.com/eermolaev/test-vpn/core/fallback"
+	"github.com/eermolaev/test-vpn/core/flowrouter"
 	"github.com/eermolaev/test-vpn/core/netstack"
 	"github.com/eermolaev/test-vpn/core/platform"
 	"github.com/eermolaev/test-vpn/core/procinfo"
@@ -777,6 +778,13 @@ func (d *Daemon) SelectProfile(id string) error {
 	return d.st.update(func(s *storeData) error { s.Selected = id; return nil })
 }
 
+// tunnel returns the running tunnel or nil.
+func (d *Daemon) tunnel() *tunnel.Tunnel {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.tun
+}
+
 // Handle serves IPC requests.
 func (d *Daemon) Handle(cmd string, args json.RawMessage) (any, error) {
 	decode := func(v any) error {
@@ -794,11 +802,28 @@ func (d *Daemon) Handle(cmd string, args json.RawMessage) (any, error) {
 		d.mu.Lock()
 		t := d.tun
 		d.mu.Unlock()
-		fl := FlowList{Flows: nil}
+		fl := FlowList{Last: flowrouter.LastFlowID()}
 		if t != nil {
 			fl.Flows = t.Flows(a.Limit)
 		}
 		return fl, nil
+	case CmdFlowsSince:
+		var a FlowsSinceArgs
+		decode(&a)
+		fl := FlowList{Last: flowrouter.LastFlowID()}
+		if t := d.tunnel(); t != nil {
+			fl.Flows = t.FlowsSince(a.After)
+		}
+		return fl, nil
+	case CmdCloseFlow:
+		var a FlowIDArgs
+		decode(&a)
+		t := d.tunnel()
+		if t == nil || !t.CloseFlow(a.ID) {
+			return nil, errors.New("the connection is already closed")
+		}
+		d.logf("connection %d closed by the user", a.ID)
+		return nil, nil
 	case CmdLogs:
 		var a LogsArgs
 		decode(&a)

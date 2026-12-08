@@ -190,6 +190,7 @@ func (a *app) runWindow() {
 	w.SetSize(int(720*dpi/96), int(480*dpi/96), webview2.HintMin)
 	setWindowIcon(uintptr(w.Window()), dpi)
 	a.bindSend(w)
+	bindSave(w) // dumps of the connection list and of a monitor capture
 	w.SetHtml(gui.Page)
 
 	a.mu.Lock()
@@ -226,6 +227,18 @@ func (a *app) bindSend(w webview2.WebView) {
 				go a.refreshTray()
 			}
 		}()
+	})
+}
+
+// bindSave connects window.__save(id, name, text) to the system save dialog.
+// The dialog is modal, so it runs from the window's message loop rather than
+// inside the WebView2 event that delivered the call.
+func bindSave(w webview2.WebView) {
+	w.Bind("__save", func(id int, name, text string) {
+		w.Dispatch(func() {
+			path, err := saveDialog(uintptr(w.Window()), name, []byte(text))
+			w.Eval(gui.ReplyJS(id, path, err))
+		})
 	})
 }
 
@@ -280,14 +293,7 @@ func (a *app) runFlowWindow(f flowrouter.FlowInfo) {
 	w.SetSize(int(420*dpi/96), int(380*dpi/96), webview2.HintMin)
 	setWindowIcon(uintptr(w.Window()), dpi)
 	a.bindSend(w)
-	// The save dialog is modal, so it runs from the window's message loop
-	// rather than inside the WebView2 event that delivered the call.
-	w.Bind("__save", func(id int, name, text string) {
-		w.Dispatch(func() {
-			path, err := saveDialog(uintptr(w.Window()), name, []byte(text))
-			w.Eval(gui.ReplyJS(id, path, err))
-		})
-	})
+	bindSave(w)
 	w.Bind("__close", func() { w.Destroy() })
 	seed, _ := json.Marshal(f)
 	w.Init("window.__flowID=" + strconv.FormatUint(f.ID, 10) + ";window.__flowSeed=" + string(seed) + ";")

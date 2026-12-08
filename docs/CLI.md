@@ -92,7 +92,11 @@ failed and blocked). It covers the dashboard: connect, traffic and
 connections (with a filter; a click on a connection opens its details in a
 separate window with the program that opened it; *Save dump…* writes them
 as JSON, *Copy JSON* puts them on the clipboard; *Exclude* in a row, or
-*Exclude from VPN…* in the details, adds its site to the exclusions), profiles (import,
+*Exclude from VPN…* in the details, adds its site to the exclusions;
+*Close* in a row, or *Close…* in the details, cuts a connection; *Monitor*
+lists every new connection from that moment, short ones included, until
+*Stop*; *Dump…* saves all listed connections, or the capture, as one JSON
+file), profiles (import,
 rename, expected country, transport), exclusions and settings, the exit
 check and the service log. It needs the
 Microsoft Edge WebView2 Runtime, which Windows 11 includes.
@@ -228,14 +232,28 @@ log (TCP, handshake, a DNS query through the server).
 | `x` | check exit IP, country and leaks |
 | `↑ ↓` | select a connection (also `PgUp`/`PgDn`, `Home`/`End`) |
 | `/` or `f` | filter connections: every word must match the host, an address, the protocol (`tcp`, `udp`, `quic`), the route (`tunnel`, `direct`), the transport or the program; `enter` keeps the filter, `esc` clears it |
-| `enter` | details of the selected connection: the program that opened it, addresses, how the host name was learned, transport, bytes, current rate; `w` saves them as a JSON dump (the file name is editable, default in `~/Downloads`), `c` copies the dump to the clipboard, `a` excludes the site |
+| `enter` | details of the selected connection: the program that opened it (first line and title, with its path), addresses, how the host name was learned, transport, bytes, current rate; `w` saves them as a JSON dump (the file name is editable, default in `~/Downloads`), `c` copies the dump to the clipboard, `a` excludes the site, `d` closes the connection |
 | `a` | exclude the selected connection's site from the VPN: pick its host, the site's domain (default) or the IPv4 address; new connections to it bypass the VPN |
+| `d` or `Delete` | close the selected connection (after `y` to confirm): TCP is reset towards the program and closed towards the server, a UDP/QUIC flow stops being relayed; the program may reconnect |
+| `m` | monitor: from now on the list shows every new connection, including those shorter than a second (closed ones are dimmed, `×` before their lifetime); `m` again stops the capture and keeps it, `esc` returns to the open connections. The service keeps the last 2048 closed connections for this |
+| `w` | save the whole list as one JSON dump: every open connection (not only the 200 busiest shown), or the monitor capture, after the filter; `ctrl+y` copies it instead |
 | `?` | help |
 | `q` | quit the dashboard (the VPN keeps running) |
 
 The command line works too: `testvpn status`, `testvpn connect`,
 `testvpn disconnect`, `testvpn import profile.conf`, `testvpn check`,
 `testvpn logs [-f]` (see the table above for the service log file).
+
+Connections from the command line:
+
+```sh
+testvpn flows                    # open connections with their programs
+testvpn flows chrome tunnel      # only those matching every word (like the filter)
+testvpn flows --json > all.json  # the full dump, same format as `w` in the dashboard
+testvpn flows watch              # print each new connection until Ctrl+C
+testvpn flows watch --json zoom  # the same as JSON lines, filtered
+testvpn flows close 1234         # close a connection (ID from the list)
+```
 
 ## Which traffic uses the VPN
 

@@ -178,7 +178,53 @@ func (s *Service) call(ctx context.Context, be tui.Backend, method string, args 
 				return &f, nil
 			}
 		}
-		return nil, nil // closed
+		// Closed: the daemon still knows it for a while (End is set).
+		if a.ID > 0 {
+			if fl, err := be.FlowsSince(a.ID - 1); err == nil {
+				for _, f := range fl.Flows {
+					if f.ID == a.ID && !f.End.IsZero() {
+						return &f, nil
+					}
+				}
+			}
+		}
+		return nil, nil // closed and forgotten
+	case "flowsSince":
+		var a struct{ After uint64 }
+		if err := decode(args, &a); err != nil {
+			return nil, err
+		}
+		return be.FlowsSince(a.After)
+	case "closeFlow":
+		var a struct{ ID uint64 }
+		if err := decode(args, &a); err != nil {
+			return nil, err
+		}
+		return nil, be.CloseFlow(a.ID)
+	case "flowListDump":
+		// Kind "active": every open connection matching Filter (the page
+		// lists only the busiest); "monitor": the Flows a capture collected.
+		var a struct {
+			Kind             string
+			Filter           string
+			Flows            []flowrouter.FlowInfo
+			Started, Stopped time.Time
+		}
+		if err := decode(args, &a); err != nil {
+			return nil, err
+		}
+		now := time.Now()
+		if a.Kind != "monitor" {
+			all, err := be.Flows(0)
+			if err != nil {
+				return nil, err
+			}
+			flows := tui.FilterFlows(all, a.Filter)
+			return FlowDumpFile{Name: tui.FlowListDumpName("connections", now),
+				Text: string(tui.MarshalFlowListDump("active", flows, time.Time{}, time.Time{}, now))}, nil
+		}
+		return FlowDumpFile{Name: tui.FlowListDumpName("monitor", now),
+			Text: string(tui.MarshalFlowListDump("monitor", a.Flows, a.Started, a.Stopped, now))}, nil
 	case "logs":
 		var a struct{ After uint64 }
 		if err := decode(args, &a); err != nil {

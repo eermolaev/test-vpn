@@ -2,10 +2,12 @@ package flowrouter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -641,5 +643,75 @@ func TestVPNListWildcard(t *testing.T) {
 	}
 	if resp, _ := h.tcp(t, "198.51.100.73:9000", []byte("raw")); path(resp) != "T" {
 		t.Fatal("unknown destination must use the tunnel with *")
+	}
+}
+
+func TestCloseFlowAndFlowsSince(t *testing.T) {
+	h := newHarness(t, []string{"bank.example"}, nil)
+	h.router.SetEngine(h.tunnel)
+	before := LastFlowID()
+	if got := h.router.FlowsSince(before); len(got) != 0 {
+		t.Fatalf("flows before any connection: %+v", got)
+	}
+
+	// A short connection is still listed after it closed.
+	if _, err := h.tcp(t, "198.51.100.60:443", []byte("hi")); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && h.router.ActiveFlows() > 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	got := h.router.FlowsSince(before)
+	if len(got) != 1 || got[0].End.IsZero() || got[0].ID <= before || got[0].Up != 2 {
+		t.Fatalf("closed flow: %+v", got)
+	}
+
+	// An open connection is cut on request: the app sees the reset.
+	c, err := h.client.DialTCP(netip.MustParseAddrPort("198.51.100.50:443"), 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.Write(tlsHello("online.bank.example"))
+	var id uint64
+	for time.Now().Before(deadline) && id == 0 {
+		for _, f := range h.router.Flows(0) {
+			id = f.ID
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if id == 0 || !h.router.CloseFlow(id) {
+		t.Fatalf("CloseFlow(%d) failed", id)
+	}
+	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := c.Read(make([]byte, 16)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("app side still open after CloseFlow: %v", err)
+	}
+	for time.Now().Before(deadline) && h.router.ActiveFlows() > 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	got = h.router.FlowsSince(before)
+	if len(got) != 2 || got[1].ID != id || got[1].ClosedBy != "user" || got[1].End.IsZero() {
+		t.Fatalf("after CloseFlow: %+v", got)
+	}
+	if h.router.CloseFlow(id) {
+		t.Fatal("a closed flow cannot be closed again")
+	}
+	if got := h.router.FlowsSince(id); len(got) != 0 {
+		t.Fatalf("FlowsSince(last): %+v", got)
+	}
+}
+
+func TestClosedFlowRing(t *testing.T) {
+	r := &Router{}
+	for i := 0; i < closedKeep+10; i++ {
+		e := &flowEntry{info: FlowInfo{ID: uint64(i + 1)}}
+		r.flows.m = map[uint64]*flowEntry{e.info.ID: e}
+		r.untrack(e)
+	}
+	got := r.FlowsSince(0)
+	if len(got) != closedKeep || got[0].ID != 11 || got[len(got)-1].ID != closedKeep+10 {
+		t.Fatalf("ring: %d flows, first %d last %d", len(got), got[0].ID, got[len(got)-1].ID)
 	}
 }

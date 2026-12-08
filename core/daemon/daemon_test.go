@@ -165,6 +165,17 @@ func TestDaemonEndToEnd(t *testing.T) {
 
 	var fl FlowList
 	e.cl.Call(CmdFlows, FlowsArgs{Limit: 10}, &fl)
+	if fl.Last == 0 {
+		t.Fatal("FlowList.Last not set")
+	}
+	// Both exchanges closed: they are still listed for a monitor.
+	var since FlowList
+	if err := e.cl.Call(CmdFlowsSince, FlowsSinceArgs{}, &since); err != nil || len(since.Flows) < 2 || since.Flows[0].End.IsZero() {
+		t.Fatalf("flows_since: %v %+v", err, since)
+	}
+	if err := e.cl.Call(CmdCloseFlow, FlowIDArgs{ID: since.Flows[0].ID}, nil); err == nil {
+		t.Fatal("closing a closed flow must fail")
+	}
 	var logs []LogLine
 	e.cl.Call(CmdLogs, LogsArgs{}, &logs)
 	if len(logs) == 0 || !strings.Contains(logs[len(logs)-1].Text+logs[0].Text, "") {

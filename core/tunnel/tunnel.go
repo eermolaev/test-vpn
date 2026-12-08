@@ -223,6 +223,12 @@ func (t *Tunnel) Status() Status {
 // Flows returns up to n active flows, busiest first.
 func (t *Tunnel) Flows(n int) []flowrouter.FlowInfo { return t.router.Flows(n) }
 
+// FlowsSince lists active and recently closed flows newer than ID after.
+func (t *Tunnel) FlowsSince(after uint64) []flowrouter.FlowInfo { return t.router.FlowsSince(after) }
+
+// CloseFlow cuts an active flow; false if it is not active.
+func (t *Tunnel) CloseFlow(id uint64) bool { return t.router.CloseFlow(id) }
+
 // Router exposes the router (diagnostics and tests).
 func (t *Tunnel) Router() *flowrouter.Router { return t.router }
 

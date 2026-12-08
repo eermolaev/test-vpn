@@ -257,3 +257,49 @@ func TestFlowPageHasBridge(t *testing.T) {
 		}
 	}
 }
+
+func TestFlowCloseMonitorAndListDump(t *testing.T) {
+	s, _ := newService(t, NewFakeBackend())
+	if _, err := call(t, s, "connect", nil); err != nil {
+		t.Fatal(err)
+	}
+	// Close a connection: it is then reported closed by the user.
+	if _, err := call(t, s, "closeFlow", map[string]any{"ID": 3}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := call(t, s, "closeFlow", map[string]any{"ID": 3}); err == nil {
+		t.Fatal("closing twice must fail")
+	}
+	res, err := call(t, s, "flow", map[string]any{"ID": 3})
+	f, _ := res.(*flowrouter.FlowInfo)
+	if err != nil || f == nil || f.End.IsZero() || f.ClosedBy != "user" {
+		t.Fatalf("closed flow: %+v %v", f, err)
+	}
+	// A monitor start point from a number the page can send.
+	res, err = call(t, s, "flowsSince", map[string]any{"After": 9007199254740991})
+	if fl, ok := res.(daemon.FlowList); err != nil || !ok || len(fl.Flows) != 0 {
+		t.Fatalf("flowsSince: %#v %v", res, err)
+	}
+	// Dump of every open connection, filtered on the service side.
+	res, err = call(t, s, "flowListDump", map[string]any{"Kind": "active", "Filter": "tunnel"})
+	d, ok := res.(FlowDumpFile)
+	if err != nil || !ok || !strings.HasPrefix(d.Name, "testvpn-connections-") || !strings.Contains(d.Text, `"count": 2`) ||
+		strings.Contains(d.Text, "yandex.ru") {
+		t.Fatalf("active dump: %#v %v", res, err)
+	}
+	res, err = call(t, s, "flowListDump", map[string]any{"Kind": "monitor", "Flows": []flowrouter.FlowInfo{*f},
+		"Started": "2026-12-08T12:00:00Z"})
+	d, ok = res.(FlowDumpFile)
+	if err != nil || !ok || !strings.Contains(d.Text, `"kind": "monitor"`) || !strings.Contains(d.Text, `"monitorStarted": "2026-12-08T12:00:00Z"`) ||
+		!strings.Contains(d.Text, `"closedBy": "user"`) {
+		t.Fatalf("monitor dump: %s %v", d.Text, err)
+	}
+	for _, want := range []string{`"flowsSince"`, `"closeFlow"`, `"flowListDump"`, "monBtn", "__save"} {
+		if !strings.Contains(Page, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+	if !strings.Contains(FlowPage, `"closeFlow"`) {
+		t.Error("flow page cannot close the connection")
+	}
+}

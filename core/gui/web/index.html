@@ -118,8 +118,16 @@ dialog.excl .rule { font-family: Consolas, "Cascadia Mono", monospace; font-size
 dialog.excl .note { font-size: 12px; color: var(--muted); }
 dialog.excl .note.warn { color: var(--warn); }
 dialog.excl .actions { display: flex; gap: 8px; justify-content: flex-end; }
-#flows button.excl-btn { padding: 1px 8px; font-size: 12px; visibility: hidden; }
-#flows tr[data-id]:hover button.excl-btn, #flows tr[data-id]:focus-within button.excl-btn { visibility: visible; }
+#flows button.excl-btn, #flows button.kill-btn { padding: 1px 8px; font-size: 12px; visibility: hidden; }
+#flows tr[data-id]:hover button.excl-btn, #flows tr[data-id]:focus-within button.excl-btn,
+#flows tr[data-id]:hover button.kill-btn, #flows tr[data-id]:focus-within button.kill-btn { visibility: visible; }
+#flows button.kill-btn { color: var(--bad); }
+#flows tr.closed td { opacity: .55; }
+td.prog { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+#monState { font-size: 12px; }
+#monState .rec { color: var(--bad); font-weight: 600; }
+.flow-tools { display: flex; gap: 6px; }
+.flow-tools button { padding: 4px 10px; font-size: 13px; }
 #toast { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 9px 16px; border-radius: 8px; max-width: 80%; opacity: 0; pointer-events: none; transition: opacity .2s; }
 #toast.show { opacity: .95; }
 #toast.bad { background: var(--bad); color: #fff; }
@@ -167,12 +175,18 @@ dialog.excl .actions { display: flex; gap: 8px; justify-content: flex-end; }
       </div>
     </div>
     <div class="card">
-      <div class="row"><h3 style="margin:0">Соединения</h3><span class="muted small" id="flowCount"></span>
+      <div class="row"><h3 style="margin:0" id="flowsTitle">Соединения</h3><span class="muted small" id="flowCount"></span>
+        <span id="monState" hidden></span>
         <input type="text" id="flowFilter" placeholder="Фильтр: хост, IP, tcp/udp/quic, VPN/напрямую…" spellcheck="false" autocomplete="off" title="Несколько слов — должны совпасть все. Esc очищает.">
+        <span class="flow-tools">
+          <button id="monBtn" title="Показывать все новые соединения с этого момента, включая короткие">Мониторинг</button>
+          <button id="monExit" hidden title="Вернуться к списку открытых соединений">Выйти</button>
+          <button id="dumpBtn" title="Сохранить все соединения списка (с учётом фильтра) в один JSON">Дамп…</button>
+        </span>
       </div>
       <div class="flows-wrap" style="margin-top:10px">
         <table>
-          <thead><tr><th>Протокол</th><th>Адрес</th><th>Маршрут</th><th class="num">↓</th><th class="num">↑</th><th class="num">Время</th><th></th></tr></thead>
+          <thead><tr><th>Протокол</th><th>Адрес</th><th>Программа</th><th>Маршрут</th><th class="num">↓</th><th class="num">↑</th><th class="num">Время</th><th></th></tr></thead>
           <tbody id="flows"></tbody>
         </table>
       </div>
@@ -297,6 +311,12 @@ dialog.excl .actions { display: flex; gap: 8px; justify-content: flex-end; }
   <div class="note warn" id="exclDirect" hidden style="margin-top:8px">Это соединение уже идёт напрямую.</div>
   <div class="opts" id="exclOpts"></div>
   <div class="actions"><button type="button" id="exclCancel">Отмена</button><button type="button" class="primary" id="exclAdd">Добавить в исключения</button></div>
+</dialog>
+<dialog class="excl" id="killDlg">
+  <h3>Оборвать соединение?</h3>
+  <div id="killWhat" style="margin:8px 0"></div>
+  <div class="muted" style="font-size:13px">TCP-соединение будет сброшено со стороны программы и закрыто со стороны сервера, UDP/QUIC перестанет пересылаться. Программа может подключиться заново.</div>
+  <div class="actions" style="margin-top:14px"><button type="button" id="killCancel">Отмена</button><button type="button" class="primary" id="killOk">Оборвать</button></div>
 </dialog>
 <div id="toast"></div>
 
@@ -557,18 +577,47 @@ function flowMatches(f, words) {
     .map(v => String(v ?? "").toLowerCase()).join("\0");
   return words.every(w => hay.includes(w));
 }
+// mon is a monitor capture: every connection that starts after mon.after,
+// short ones included (the service keeps recently closed flows).
+let mon = null; // {after, started: Date, stopped: Date|null, flows: Map}
+const isSet = t => t && !t.startsWith("0001");
+// viewFlows is the list before the filter: open connections or the capture.
+function viewFlows() { return mon ? [...mon.flows.values()].sort((a, b) => b.id - a.id) : lastFlows; }
+function filterWords() { return $("flowFilter").value.toLowerCase().split(/\s+/).filter(Boolean); }
+function progName(p) { return p ? (p.app || p.name || "") : ""; }
+function lived(f) {
+  if (!isSet(f.end)) return since(f.start);
+  const s = Math.max(0, Math.round((Date.parse(f.end) - Date.parse(f.start)) / 1000));
+  return s < 60 ? `${s} с` : `${Math.floor(s / 60)} мин ${s % 60} с`;
+}
 function renderFlows() {
-  const words = $("flowFilter").value.toLowerCase().split(/\s+/).filter(Boolean);
-  const fl = lastFlows.filter(f => flowMatches(f, words));
-  $("flowCount").textContent = !lastFlows.length ? "" : words.length ? `${fl.length} из ${lastFlows.length}` : `${lastFlows.length}`;
-  $("flows").innerHTML = fl.length ? fl.map(f => `<tr data-id="${f.id}" tabindex="0" title="Подробности">
+  const all = viewFlows(), words = filterWords();
+  const fl = all.filter(f => flowMatches(f, words));
+  $("flowsTitle").textContent = mon ? "Мониторинг" : "Соединения";
+  $("monBtn").textContent = mon && !mon.stopped ? "Остановить" : mon ? "Новый захват" : "Мониторинг";
+  $("monExit").hidden = !mon;
+  $("monState").hidden = !mon;
+  if (mon) {
+    const t = d => d.toLocaleTimeString("ru-RU");
+    $("monState").innerHTML = mon.stopped ? `<span class="muted">■ остановлен · ${t(mon.started)}–${t(mon.stopped)}</span>`
+      : `<span class="rec">● запись</span> <span class="muted">с ${t(mon.started)}</span>`;
+  }
+  $("flowCount").textContent = !all.length ? "" : words.length ? `${fl.length} из ${all.length}` : `${all.length}`;
+  const empty = mon ? "Новых соединений пока нет: они появятся здесь, как только программы их откроют"
+    : "Нет активных соединений";
+  $("flows").innerHTML = fl.length ? fl.map(f => {
+    const closed = isSet(f.end), prog = progName(f.process);
+    return `<tr data-id="${f.id}" tabindex="0" title="Подробности" class="${closed ? "closed" : ""}">
       <td>${esc(f.proto.toUpperCase())}</td>
       <td class="host" title="${esc(f.dst)}">${esc(f.host || f.dst)}</td>
+      <td class="prog" title="${esc(f.process ? (f.process.path || f.process.name) + " · pid " + f.process.pid : "программа не определена")}">${prog ? esc(prog) : `<span class="muted">?</span>`}</td>
       <td><span class="tag ${f.route === "tunnel" ? "tunnel" : ""}">${f.route === "tunnel" ? "VPN" : "напрямую"}</span></td>
       <td class="num">${bytes(f.down)}</td><td class="num">${bytes(f.up)}</td>
-      <td class="num">${esc(since(f.start))}</td>
-      <td><button class="excl-btn" data-excl="${f.id}" title="Пустить этот сайт мимо VPN">Исключить</button></td></tr>`).join("")
-    : `<tr><td colspan="7" class="muted">${lastFlows.length ? "Нет соединений, подходящих под фильтр" : "Нет активных соединений"}</td></tr>`;
+      <td class="num">${closed ? "закрыто · " : ""}${esc(lived(f))}</td>
+      <td><button class="excl-btn" data-excl="${f.id}" title="Пустить этот сайт мимо VPN">Исключить</button>
+        ${closed ? "" : `<button class="kill-btn" data-kill="${f.id}" title="Оборвать соединение">Оборвать</button>`}</td></tr>`;
+  }).join("")
+    : `<tr><td colspan="8" class="muted">${all.length ? "Нет соединений, подходящих под фильтр" : empty}</td></tr>`;
 }
 async function pollFlows() {
   if (tab !== "overview") return;
@@ -577,10 +626,81 @@ async function pollFlows() {
   fl = fl || [];
   fl.sort((a, b) => (b.down + b.up) - (a.down + a.up));
   lastFlows = fl;
+  if (mon && !mon.stopped) await pollMonitor();
   renderFlows();
 }
+async function pollMonitor() {
+  let r;
+  try { r = await call("flowsSince", { After: mon.after }); } catch { return; }
+  if (!mon || mon.stopped) return;
+  if (r.last < mon.after) mon.after = 0; // the service restarted
+  const seen = new Set();
+  for (const f of r.flows || []) {
+    if (f.id <= mon.after) continue;
+    seen.add(f.id);
+    mon.flows.set(f.id, f);
+  }
+  // Gone from the service's memory: closed now with the last values.
+  for (const [id, f] of mon.flows) if (!isSet(f.end) && !seen.has(id)) mon.flows.set(id, { ...f, end: new Date().toISOString() });
+}
+$("monBtn").addEventListener("click", async () => {
+  if (mon && !mon.stopped) { mon.stopped = new Date(); renderFlows(); return; }
+  let r;
+  try { r = await call("flowsSince", { After: Number.MAX_SAFE_INTEGER }); } catch (e) { toast(e.message, true); return; }
+  mon = { after: r.last, started: new Date(), stopped: null, flows: new Map() };
+  renderFlows();
+  toast("Мониторинг запущен: новые соединения появятся в списке");
+});
+$("monExit").addEventListener("click", () => { mon = null; renderFlows(); });
+// The filter in Russian route names, for the service's tui.FilterFlows.
+function serviceFilter() {
+  return filterWords().map(w => w === "напрямую" ? "direct" : (w === "vpn" || w === "туннель") ? "tunnel" : w).join(" ");
+}
+$("dumpBtn").addEventListener("click", async () => {
+  try {
+    const d = mon
+      ? await call("flowListDump", { Kind: "monitor", Flows: viewFlows().filter(f => flowMatches(f, filterWords())),
+          Started: mon.started.toISOString(), Stopped: mon.stopped ? mon.stopped.toISOString() : undefined })
+      : await call("flowListDump", { Kind: "active", Filter: serviceFilter() });
+    await saveText(d.name, d.text);
+  } catch (e) { toast(e.message, true); }
+});
+// saveText offers a file: the system save dialog in the window, a download
+// in a browser preview.
+async function saveText(name, text) {
+  if (window.__save) {
+    const path = await new Promise((resolve, reject) => {
+      const id = ++seq;
+      pending.set(id, { resolve, reject });
+      window.__save(id, name, text);
+    });
+    if (path) toast("Сохранено: " + path);
+    return;
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+let killFlow = null;
+function askKill(f) {
+  killFlow = f;
+  const p = f.process;
+  $("killWhat").innerHTML = `<b>${esc(f.host || f.dst)}</b> <span class="muted">${esc(f.proto.toUpperCase())}</span>` +
+    (p ? `<br><span class="muted">программа:</span> ${esc(progName(p))} <span class="muted">pid ${esc(p.pid)}</span>` : "");
+  $("killDlg").showModal();
+}
+$("killCancel").addEventListener("click", () => $("killDlg").close());
+$("killOk").addEventListener("click", async () => {
+  $("killDlg").close();
+  if (!killFlow) return;
+  try { await call("closeFlow", { ID: killFlow.id }); toast("Соединение оборвано"); } catch (e) { toast(e.message, true); }
+  killFlow = null;
+  pollFlows();
+});
 async function openFlow(id) {
-  const f = lastFlows.find(f => f.id === id);
+  const f = viewFlows().find(f => f.id === id);
   if (!f) return;
   try {
     await call("openFlow", { Flow: f });
@@ -598,8 +718,14 @@ $("flowFilter").addEventListener("keydown", e => {
 $("flows").addEventListener("click", e => {
   const b = e.target.closest("button[data-excl]");
   if (b) {
-    const f = lastFlows.find(f => f.id === Number(b.dataset.excl));
+    const f = viewFlows().find(f => f.id === Number(b.dataset.excl));
     if (f) excludeFlow(f);
+    return;
+  }
+  const k = e.target.closest("button[data-kill]");
+  if (k) {
+    const f = viewFlows().find(f => f.id === Number(k.dataset.kill));
+    if (f) askKill(f);
     return;
   }
   const tr = e.target.closest("tr[data-id]");

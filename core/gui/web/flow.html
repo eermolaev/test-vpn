@@ -56,6 +56,7 @@ dialog.excl .rule { font-family: Consolas, "Cascadia Mono", monospace; font-size
 dialog.excl .note { font-size: 12px; color: var(--muted); }
 dialog.excl .note.warn { color: var(--warn); }
 dialog.excl .actions { display: flex; gap: 8px; justify-content: flex-end; }
+button.danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
 #toast { position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 9px 16px; border-radius: 8px; max-width: 90%; opacity: 0; pointer-events: none; transition: opacity .2s; overflow-wrap: anywhere; }
 #toast.show { opacity: .95; }
 #toast.bad { background: var(--bad); color: #fff; }
@@ -76,6 +77,7 @@ dialog.excl .actions { display: flex; gap: 8px; justify-content: flex-end; }
   <button class="primary" id="save" disabled>Сохранить дамп…</button>
   <button id="copy" disabled>Копировать JSON</button>
   <button id="exclude" disabled>Исключить из VPN…</button>
+  <button class="danger" id="kill" disabled title="Оборвать это соединение">Оборвать…</button>
   <span class="spacer"></span>
   <button id="close">Закрыть</button>
 </footer>
@@ -85,6 +87,12 @@ dialog.excl .actions { display: flex; gap: 8px; justify-content: flex-end; }
   <div class="note warn" id="exclDirect" hidden style="margin-top:8px">Это соединение уже идёт напрямую.</div>
   <div class="opts" id="exclOpts"></div>
   <div class="actions"><button type="button" id="exclCancel">Отмена</button><button type="button" class="primary" id="exclAdd">Добавить в исключения</button></div>
+</dialog>
+<dialog class="excl" id="killDlg">
+  <h3>Оборвать соединение?</h3>
+  <div id="killWhat" style="margin:8px 0"></div>
+  <div class="muted" style="font-size:13px">TCP-соединение будет сброшено со стороны программы и закрыто со стороны сервера, UDP/QUIC перестанет пересылаться. Программа может подключиться заново.</div>
+  <div class="actions" style="margin-top:14px"><button type="button" id="killCancel">Отмена</button><button type="button" class="primary" id="killOk">Оборвать</button></div>
 </dialog>
 <div id="toast"></div>
 
@@ -161,8 +169,8 @@ const SOURCES = { sni: "из TLS SNI", http: "из заголовка HTTP Host"
 // ---- state -----------------------------------------------------------------
 const flowID = Number(window.__flowID || location.hash.slice(1)) || 0;
 let flow = window.__flowSeed || (window.opener && window.opener.__flowSeeds && window.opener.__flowSeeds[flowID]) || null;
-let active = !!flow;
-let closedAt = null; // Date the flow was first seen missing
+let active = !!flow && !(flow.end && !flow.end.startsWith("0001"));
+let closedAt = active || !flow ? null : new Date(flow.end); // Date the flow closed or was first seen missing
 let sample = null;   // {t, down, up} of the previous poll, for the rate
 let rateDown = 0, rateUp = 0;
 let timer = 0;
@@ -191,18 +199,20 @@ function render() {
   }
   const f = flow;
   const name = f.host || f.dst;
-  document.title = `${name} — TestVPN`;
-  $("title").textContent = name;
+  const prog = progName(f.process);
+  document.title = `${prog ? prog + " → " : ""}${name} — TestVPN`;
+  $("title").textContent = prog ? `${prog} → ${name}` : name;
   $("dot").className = "dot" + (active ? " ok" : "");
   const route = f.route === "tunnel" ? "VPN" : f.route === "direct" ? "напрямую" : f.route;
   $("sub").innerHTML = `${esc((f.proto || "").toUpperCase())} · <span class="tag ${f.route === "tunnel" ? "tunnel" : ""}">${esc(route)}</span>` +
     (active ? "" : ` · <span class="tag closed">закрыто</span>`);
   const started = f.start && !f.start.startsWith("0001") ? new Date(f.start) : null;
+  const lookingUp = !f.process && active && started && Date.now() - started < 3000;
   const rows = [
-    ["Состояние", active ? "активно" : `закрыто${closedAt ? " в " + esc(closedAt.toLocaleTimeString("ru-RU")) : ""} <span class="muted">(последние известные значения)</span>`],
+    ["Программа", lookingUp ? `<span class="muted">определяется…</span>` : procView(f.process)],
+    ["Состояние", active ? "активно" : `закрыто${f.closedBy === "user" ? " вами" : ""}${closedAt ? " в " + esc(closedAt.toLocaleTimeString("ru-RU")) : ""} <span class="muted">(последние известные значения)</span>`],
     ["Протокол", esc((f.proto || "").toUpperCase())],
     ["Маршрут", esc(route)],
-    ["Программа", procView(f.process)],
     ["Транспорт", f.transport ? esc(KINDS[f.transport] || f.transport) : `<span class="muted">—</span>`],
     ["Хост", f.host ? `<span class="mono">${esc(f.host)}</span> <span class="muted">${esc(SOURCES[f.hostSource] || f.hostSource || "")}</span>` : `<span class="muted">${esc(SOURCES[f.hostSource] || "—")}</span>`],
     ["Назначение", `<span class="mono">${esc(f.dst)}</span>`],
@@ -216,13 +226,22 @@ function render() {
   ];
   $("kv").innerHTML = rows.map(([k, v]) => `<div>${k}</div><div>${v}</div>`).join("");
   $("save").disabled = $("copy").disabled = $("exclude").disabled = false;
+  $("kill").disabled = !active;
 }
+// progName is the short name of a program: its app when the executable is a
+// helper inside one (like tui.programName).
+function progName(p) { return p ? (p.app || p.name || "") : ""; }
 
 async function poll() {
   let f;
   try { f = await call("flow", { ID: flowID }); } catch { return; }
   const t = performance.now();
-  if (f) {
+  if (f && f.end && !f.end.startsWith("0001")) {
+    // Closed, and the service still remembers it: final values and time.
+    flow = f; active = false; closedAt = new Date(f.end);
+    rateDown = rateUp = 0;
+    clearInterval(timer);
+  } else if (f) {
     // The first poll only sets the base: the seed's time is unknown.
     if (sample) {
       const dt = (t - sample.t) / 1000;
@@ -304,8 +323,21 @@ async function excludeFlow(f) {
 }
 $("exclCancel").addEventListener("click", () => $("exclDlg").close());
 $("exclude").addEventListener("click", () => flow && excludeFlow(flow));
+$("kill").addEventListener("click", () => {
+  if (!flow || !active) return;
+  const p = flow.process;
+  $("killWhat").innerHTML = `<b>${esc(flow.host || flow.dst)}</b> <span class="muted">${esc((flow.proto || "").toUpperCase())}</span>` +
+    (p ? `<br><span class="muted">программа:</span> ${esc(progName(p))} <span class="muted">pid ${esc(p.pid)}</span>` : "");
+  $("killDlg").showModal();
+});
+$("killCancel").addEventListener("click", () => $("killDlg").close());
+$("killOk").addEventListener("click", async () => {
+  $("killDlg").close();
+  try { await call("closeFlow", { ID: flowID }); toast("Соединение оборвано"); } catch (e) { toast(e.message, true); }
+  setTimeout(poll, 300);
+});
 $("close").addEventListener("click", () => window.__close ? window.__close() : window.close());
-document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("exclDlg").open) $("close").click(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("exclDlg").open && !$("killDlg").open) $("close").click(); });
 
 render();
 timer = setInterval(poll, 1000);

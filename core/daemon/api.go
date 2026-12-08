@@ -16,6 +16,8 @@ import (
 const (
 	CmdStatus        = "status"
 	CmdFlows         = "flows"
+	CmdFlowsSince    = "flows_since"
+	CmdCloseFlow     = "close_flow"
 	CmdLogs          = "logs"
 	CmdProfiles      = "profiles"
 	CmdImport        = "import"
@@ -118,9 +120,13 @@ type LogLine struct {
 
 // Argument types.
 type (
-	FlowsArgs  struct{ Limit int }
-	LogsArgs   struct{ After uint64 }
-	ImportArgs struct {
+	FlowsArgs struct{ Limit int }
+	// FlowsSinceArgs: flows with an ID above After (FlowList.Last of an
+	// earlier answer), closed ones included.
+	FlowsSinceArgs struct{ After uint64 }
+	FlowIDArgs     struct{ ID uint64 }
+	LogsArgs       struct{ After uint64 }
+	ImportArgs     struct {
 		Text string `json:"text"`
 		Into string `json:"into,omitempty"` // add transports to this profile
 	}
@@ -139,4 +145,7 @@ type (
 // FlowList is returned by CmdFlows.
 type FlowList struct {
 	Flows []flowrouter.FlowInfo `json:"flows"`
+	// Last is the ID of the newest flow when the list was made: pass it to
+	// CmdFlowsSince to get only the flows that start afterwards.
+	Last uint64 `json:"last"`
 }

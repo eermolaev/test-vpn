@@ -6,6 +6,7 @@
 //	testvpn status          print the status
 //	testvpn connect | disconnect | reconnect
 //	testvpn import FILE     import a profile (FILE or - for stdin)
+//	testvpn flows           list, watch (flows watch) or close connections
 //	testvpn check           check the exit IP, country and leaks
 //	sudo testvpn install    install and start the daemon
 //	sudo testvpn uninstall  stop and remove the daemon
@@ -56,6 +57,9 @@ usage:
   testvpn connect | disconnect | reconnect
   testvpn import FILE     import a profile (- for stdin; --into ID to add transports)
   testvpn logs [-f]       print the service log (-f: follow)
+  testvpn flows [--json]  list open connections (--json: full dump)
+  testvpn flows watch     print each new connection until Ctrl+C
+  testvpn flows close ID  close a connection
   testvpn autoconnect last|restore|off
                           on boot: connect to the last profile / only if it was
                           connected / never
@@ -96,6 +100,8 @@ func main() {
 		err = withClient(func(c *ipc.Client) error { return failoverCmd(c, args) })
 	case "logs":
 		err = withClient(func(c *ipc.Client) error { return logsCmd(c, args) })
+	case "flows":
+		err = withClient(func(c *ipc.Client) error { return flowsCmd(c, args) })
 	case "check":
 		err = withClient(checkCmd)
 	case "daemon":
