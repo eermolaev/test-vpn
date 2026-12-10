@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -82,6 +83,9 @@ type fakeDialer struct {
 	mu     sync.Mutex
 	dsts   []netip.AddrPort
 	down   bool
+	// Set before use. dead addresses fail at once, silent ones hang until
+	// the dial is cancelled (a server that drops SYNs).
+	dead, silent map[netip.Addr]bool
 }
 
 func (f *fakeDialer) record(dst netip.AddrPort) {
@@ -92,6 +96,13 @@ func (f *fakeDialer) record(dst netip.AddrPort) {
 
 func (f *fakeDialer) DialTCP(ctx context.Context, dst netip.AddrPort) (net.Conn, error) {
 	f.record(dst)
+	if f.dead[dst.Addr()] {
+		return nil, errors.New("connection refused")
+	}
+	if f.silent[dst.Addr()] {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	var d net.Dialer
 	return d.DialContext(ctx, "tcp4", f.echo.tcp.Addr().String())
 }
@@ -247,6 +258,110 @@ func TestDNSCacheRouting(t *testing.T) {
 	}
 }
 
+func (f *fakeDialer) dialed() []netip.AddrPort {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.dsts)
+}
+
+func addrSet(ips ...string) map[netip.Addr]bool {
+	m := map[netip.Addr]bool{}
+	for _, ip := range ips {
+		m[netip.MustParseAddr(ip)] = true
+	}
+	return m
+}
+
+// A site with one silent address among several opens through another one:
+// the app saw the handshake complete, so only the router can fall back.
+func TestFallbackToAnotherAddress(t *testing.T) {
+	h := newHarness(t, []string{"crm.example"}, nil)
+	h.router.SetEngine(h.tunnel)
+	h.cache.Put(netip.MustParseAddr("203.0.113.20"), "crm.example", time.Minute)
+	h.cache.Put(netip.MustParseAddr("203.0.113.21"), "crm.example", time.Minute)
+	h.direct.silent = addrSet("203.0.113.20")
+	h.tunnel.silent = addrSet("203.0.113.30")
+	h.cache.Put(netip.MustParseAddr("203.0.113.30"), "news.example", time.Minute)
+	h.cache.Put(netip.MustParseAddr("203.0.113.31"), "news.example", time.Minute)
+
+	begin := time.Now()
+	resp, err := h.tcp(t, "203.0.113.20:443", tlsHello("crm.example"))
+	if err != nil || path(resp) != "D" {
+		t.Fatalf("excluded site: %q %v", resp, err)
+	}
+	if took := time.Since(begin); took > 2*time.Second {
+		t.Errorf("fallback took %v", took)
+	}
+	if got := h.direct.dialed(); !slices.Contains(got, netip.MustParseAddrPort("203.0.113.21:443")) {
+		t.Errorf("direct dials %v: the other address was not tried", got)
+	}
+	// The same through the tunnel.
+	resp, err = h.tcp(t, "203.0.113.30:443", tlsHello("news.example"))
+	if err != nil || path(resp) != "T" {
+		t.Fatalf("tunneled site: %q %v", resp, err)
+	}
+	if got := h.tunnel.dialed(); !slices.Contains(got, netip.MustParseAddrPort("203.0.113.31:443")) {
+		t.Errorf("tunnel dials %v: the other address was not tried", got)
+	}
+}
+
+// The app resolved the name before the service saw its query (its own cache,
+// DNS-over-HTTPS): the router asks for the other addresses itself.
+func TestFallbackResolvesUnknownName(t *testing.T) {
+	network := startDNS(t, [4]byte{203, 0, 113, 60}, [4]byte{203, 0, 113, 61})
+	h := newHarness(t, []string{"crm.example"}, func(c *dnsintercept.Config) {
+		c.DirectServers = []netip.AddrPort{network}
+	})
+	h.router.SetEngine(h.tunnel)
+	h.direct.silent = addrSet("203.0.113.60", "203.0.113.70")
+	resp, err := h.tcp(t, "203.0.113.60:443", tlsHello("crm.example"))
+	if err != nil || path(resp) != "D" {
+		t.Fatalf("uncached excluded site: %q %v", resp, err)
+	}
+	if got := h.direct.dialed(); !slices.Contains(got, netip.MustParseAddrPort("203.0.113.61:443")) {
+		t.Errorf("direct dials %v: the other address was not tried", got)
+	}
+	// An address the name does not resolve to gets no fallback: SNI alone
+	// does not tie a connection to a site's addresses.
+	before := len(h.direct.dialed())
+	if resp, err := h.tcp(t, "203.0.113.70:443", tlsHello("crm.example")); err == nil && resp != "" {
+		t.Fatalf("foreign address answered: %q", resp)
+	}
+	if got := h.direct.dialed()[before:]; len(got) != 1 || got[0] != netip.MustParseAddrPort("203.0.113.70:443") {
+		t.Fatalf("dials for a foreign address %v, want only the address itself", got)
+	}
+}
+
+// A fallback never changes the route: an address that the rules send direct
+// is not tried for a site that goes through the VPN, and names that dst was
+// not resolved from are not used.
+func TestFallbackKeepsRoute(t *testing.T) {
+	h := newHarness(t, []string{"203.0.113.41", "bank.example"}, nil)
+	h.router.SetEngine(h.tunnel)
+	h.cache.Put(netip.MustParseAddr("203.0.113.40"), "news.example", time.Minute)
+	h.cache.Put(netip.MustParseAddr("203.0.113.41"), "news.example", time.Minute)
+	h.tunnel.dead = addrSet("203.0.113.40")
+	if resp, err := h.tcp(t, "203.0.113.40:443", tlsHello("news.example")); err == nil && resp != "" {
+		t.Fatalf("dead tunneled address answered: %q", resp)
+	}
+	if got := h.direct.dialed(); len(got) != 0 {
+		t.Fatalf("VPN site leaked direct: %v", got)
+	}
+	if got := h.tunnel.dialed(); len(got) != 1 {
+		t.Fatalf("tunnel dials %v, want only the original address", got)
+	}
+
+	// SNI names an excluded site, but dst came from another name: the
+	// excluded site's addresses are not borrowed.
+	h.cache.Put(netip.MustParseAddr("203.0.113.50"), "other.example", time.Minute)
+	h.cache.Put(netip.MustParseAddr("203.0.113.51"), "bank.example", time.Minute)
+	h.direct.dead = addrSet("203.0.113.50")
+	h.tcp(t, "203.0.113.50:443", tlsHello("bank.example"))
+	if got := h.direct.dialed(); len(got) != 1 || got[0] != netip.MustParseAddrPort("203.0.113.50:443") {
+		t.Fatalf("direct dials %v, want only the original address", got)
+	}
+}
+
 func TestKillSwitch(t *testing.T) {
 	h := newHarness(t, []string{"bank.example"}, nil)
 	// Engine down: excluded traffic still works, everything else is reset.
@@ -388,7 +503,7 @@ func dnsQuery(name string) []byte {
 }
 
 // startDNS answers A queries with ip.
-func startDNS(t *testing.T, ip [4]byte) netip.AddrPort {
+func startDNS(t *testing.T, ips ...[4]byte) netip.AddrPort {
 	t.Helper()
 	u, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -412,7 +527,9 @@ func startDNS(t *testing.T, ip [4]byte) netip.AddrPort {
 			b.StartQuestions()
 			b.Question(q)
 			b.StartAnswers()
-			b.AResource(dnsmessage.ResourceHeader{Name: q.Name, Class: dnsmessage.ClassINET, TTL: 120}, dnsmessage.AResource{A: ip})
+			for _, ip := range ips {
+				b.AResource(dnsmessage.ResourceHeader{Name: q.Name, Class: dnsmessage.ClassINET, TTL: 120}, dnsmessage.AResource{A: ip})
+			}
 			out, _ := b.Finish()
 			u.WriteToUDP(out, a)
 		}

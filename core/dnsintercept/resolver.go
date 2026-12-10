@@ -72,6 +72,25 @@ func (r *Resolver) resetLocked() {
 	}
 }
 
+// LookupA resolves the IPv4 addresses of name the way an app's query would
+// be: an excluded name directly, any other through the tunnel (nothing while
+// it is down). The answer is cached like any other.
+func (r *Resolver) LookupA(ctx context.Context, name string) []netip.Addr {
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{RecursionDesired: true})
+	b.EnableCompression()
+	n, err := dnsmessage.NewName(name + ".")
+	if err != nil || b.StartQuestions() != nil ||
+		b.Question(dnsmessage.Question{Name: n, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}) != nil {
+		return nil
+	}
+	q, err := b.Finish()
+	if err != nil {
+		return nil
+	}
+	ips, _ := answerIPs(r.Serve(ctx, q))
+	return ips
+}
+
 // Serve answers one DNS query. It never returns nil for a well-formed query:
 // failures produce SERVFAIL so that applications fail fast.
 func (r *Resolver) Serve(ctx context.Context, q []byte) []byte {

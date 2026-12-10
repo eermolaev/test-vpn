@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -82,9 +83,14 @@ type Stats struct {
 }
 
 const (
-	sniffTimeout    = 300 * time.Millisecond
-	quicWait        = 50 * time.Millisecond
-	dialTimeout     = 10 * time.Second
+	sniffTimeout = 300 * time.Millisecond
+	quicWait     = 50 * time.Millisecond
+	dialTimeout  = 10 * time.Second
+	// fallbackDelay is how long a TCP dial may hang before the next address
+	// of the same name is tried in parallel; maxDialAttempts caps the
+	// addresses tried for one flow.
+	fallbackDelay   = 300 * time.Millisecond
+	maxDialAttempts = 4
 	udpIdleTimeout  = 60 * time.Second
 	dnsIdleTimeout  = 20 * time.Second
 	maxDatagram     = 65535
@@ -252,8 +258,11 @@ func (r *Router) HandleTCP(c *netstack.TCPConn) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
-	out, err := dialer.DialTCP(ctx, c.Flow.Dst)
+	out, via, err := r.dialTCP(ctx, dialer, c.Flow.Dst, d)
 	cancel()
+	if err == nil && via != c.Flow.Dst {
+		d.Reason = "via " + via.Addr().String()
+	}
 	dstKey := d.Host
 	if dstKey == "" {
 		dstKey = c.Flow.Dst.Addr().String()
@@ -287,6 +296,125 @@ func (r *Router) HandleTCP(c *netstack.TCPConn) {
 		fe.addUp(len(prefix))
 	}
 	relayTCP(c, out, fe)
+}
+
+// dialTCP connects to dst. The app already sees the connection as open (the
+// stack completes the handshake to sniff the name), so it cannot fall back to
+// another address of the site itself when dst does not answer. While a dial
+// hangs for fallbackDelay, or as soon as it fails, the next address of the
+// same name is tried in parallel (Happy Eyeballs, RFC 8305); the first
+// connection wins. It returns the address that answered.
+func (r *Router) dialTCP(ctx context.Context, dialer engine.Dialer, dst netip.AddrPort, d Decision) (net.Conn, netip.AddrPort, error) {
+	type result struct {
+		c   net.Conn
+		dst netip.AddrPort
+		err error
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan result, maxDialAttempts)
+	start := func(a netip.AddrPort) {
+		go func() {
+			c, err := dialer.DialTCP(ctx, a)
+			results <- result{c, a, err}
+		}()
+	}
+	start(dst)
+	pending := 1
+	// The other addresses are looked up only when the first dial is slow or
+	// fails (most connections never need them), in the background so that a
+	// late answer from dst still wins.
+	var (
+		queue           []netip.AddrPort
+		looking, looked bool
+		addrs           = make(chan []netip.AddrPort, 1)
+	)
+	timer := time.NewTimer(fallbackDelay)
+	defer timer.Stop()
+	next := func() {
+		if !looking {
+			looking = true
+			go func() { addrs <- r.fallbackAddrs(ctx, dst, d) }()
+			return
+		}
+		if len(queue) > 0 {
+			start(queue[0])
+			queue = queue[1:]
+			pending++
+			timer.Reset(fallbackDelay)
+		}
+	}
+	var firstErr error
+	for pending > 0 || (looking && !looked) {
+		select {
+		case res := <-results:
+			pending--
+			if res.err == nil {
+				cancel()
+				go func(n int) { // close connections that open after the winner
+					for range n {
+						if l := <-results; l.c != nil {
+							l.c.Close()
+						}
+					}
+				}(pending)
+				return res.c, res.dst, nil
+			}
+			if firstErr == nil {
+				firstErr = res.err
+			}
+			next()
+		case q := <-addrs:
+			queue, looked = q, true
+			next()
+		case <-timer.C:
+			next()
+		}
+	}
+	return nil, dst, firstErr
+}
+
+// fallbackLookupTimeout bounds the DNS query for the other addresses of a
+// name the cache does not know (the app resolved it before the service
+// started, from its own cache, or over DNS-over-HTTPS).
+const fallbackLookupTimeout = 2 * time.Second
+
+// fallbackAddrs returns other addresses to try for a flow to dst, when dst
+// is an address of the flow's name: those the DNS cache holds for it, or,
+// when the cache does not tie dst to that name, the answer to a fresh query
+// (sent like the app's own: an excluded name directly, any other through the
+// tunnel). The route was decided once, for dst; an address the rules would
+// route differently (an excluded address of a site that goes through the
+// tunnel, or the reverse) is never tried, so a fallback can never move
+// traffic off the VPN.
+func (r *Router) fallbackAddrs(ctx context.Context, dst netip.AddrPort, d Decision) []netip.AddrPort {
+	if d.Host == "" || d.Route == Reject {
+		return nil
+	}
+	ips := r.cache.Addrs(d.Host)
+	if r.cache.Lookup(dst.Addr()) != d.Host {
+		ctx, cancel := context.WithTimeout(ctx, fallbackLookupTimeout)
+		ips = r.resolver.LookupA(ctx, d.Host)
+		cancel()
+		if !slices.Contains(ips, dst.Addr().Unmap()) {
+			return nil
+		}
+	}
+	var out []netip.AddrPort
+	for _, ip := range ips {
+		if ip == dst.Addr().Unmap() || !ip.Is4() {
+			continue
+		}
+		alt := netip.AddrPortFrom(ip, dst.Port())
+		if slices.Contains(out, alt) || r.Decide(alt, d.Host, d.Source).Route != d.Route {
+			continue
+		}
+		out = append(out, alt)
+		if len(out) == maxDialAttempts-1 {
+			break
+		}
+	}
+	return out
 }
 
 // sniffStream reads the first bytes of a connection until a host is found,

@@ -5,6 +5,7 @@ package dnsintercept
 
 import (
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 )
@@ -72,6 +73,25 @@ func (c *Cache) Lookup(ip netip.Addr) string {
 		return ""
 	}
 	return e.host
+}
+
+// Addrs returns the unexpired addresses recorded for host, in address order.
+// It scans the whole cache, so call it only off the hot path.
+func (c *Cache) Addrs(host string) []netip.Addr {
+	if host == "" {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	var out []netip.Addr
+	for ip, e := range c.m {
+		if e.host == host && !now.After(e.exp) {
+			out = append(out, ip)
+		}
+	}
+	slices.SortFunc(out, func(a, b netip.Addr) int { return a.Compare(b) })
+	return out
 }
 
 // Len returns the number of entries.
