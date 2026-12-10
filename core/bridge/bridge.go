@@ -23,7 +23,7 @@ import (
 )
 
 // Version of the core.
-const Version = "0.1.0"
+const Version = "1.0.0"
 
 // StatusListener receives status updates as JSON (tunnel.Status).
 type StatusListener interface {
