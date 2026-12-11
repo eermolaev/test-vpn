@@ -353,7 +353,9 @@ func (r *Router) dialTCP(ctx context.Context, dialer engine.Dialer, dst netip.Ad
 				cancel()
 				go func(n int) { // close connections that open after the winner
 					for range n {
-						if l := <-results; l.c != nil {
+						// A failed dial may return a nil pointer inside a
+						// non-nil net.Conn: trust err, not c.
+						if l := <-results; l.err == nil && l.c != nil {
 							l.c.Close()
 						}
 					}

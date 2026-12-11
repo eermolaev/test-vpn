@@ -23,6 +23,7 @@ import (
 	"github.com/eermolaev/test-vpn/core/procinfo"
 	"github.com/eermolaev/test-vpn/core/rules"
 	"golang.org/x/net/dns/dnsmessage"
+	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 )
 
 // echoServers reply with "<name>:<payload>" so tests can see the path taken.
@@ -86,6 +87,9 @@ type fakeDialer struct {
 	// Set before use. dead addresses fail at once, silent ones hang until
 	// the dial is cancelled (a server that drops SYNs).
 	dead, silent map[netip.Addr]bool
+	// typedNil makes a failed dial return a nil *gonet.TCPConn inside the
+	// net.Conn, as the AmneziaWG netstack does.
+	typedNil bool
 }
 
 func (f *fakeDialer) record(dst netip.AddrPort) {
@@ -101,6 +105,9 @@ func (f *fakeDialer) DialTCP(ctx context.Context, dst netip.AddrPort) (net.Conn,
 	}
 	if f.silent[dst.Addr()] {
 		<-ctx.Done()
+		if f.typedNil {
+			return (*gonet.TCPConn)(nil), ctx.Err()
+		}
 		return nil, ctx.Err()
 	}
 	var d net.Dialer
@@ -303,6 +310,23 @@ func TestFallbackToAnotherAddress(t *testing.T) {
 	if got := h.tunnel.dialed(); !slices.Contains(got, netip.MustParseAddrPort("203.0.113.31:443")) {
 		t.Errorf("tunnel dials %v: the other address was not tried", got)
 	}
+}
+
+// A dial that loses to another address and then fails may hand back a nil
+// connection inside a non-nil net.Conn (the AmneziaWG engine does): closing
+// it crashed the whole service.
+func TestFallbackLoserTypedNil(t *testing.T) {
+	h := newHarness(t, []string{"crm.example"}, nil)
+	h.router.SetEngine(h.tunnel)
+	h.cache.Put(netip.MustParseAddr("203.0.113.20"), "crm.example", time.Minute)
+	h.cache.Put(netip.MustParseAddr("203.0.113.21"), "crm.example", time.Minute)
+	h.direct.silent = addrSet("203.0.113.20")
+	h.direct.typedNil = true
+	resp, err := h.tcp(t, "203.0.113.20:443", tlsHello("crm.example"))
+	if err != nil || path(resp) != "D" {
+		t.Fatalf("excluded site: %q %v", resp, err)
+	}
+	time.Sleep(200 * time.Millisecond) // let the losing dial return and be closed
 }
 
 // The app resolved the name before the service saw its query (its own cache,

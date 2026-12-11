@@ -351,13 +351,23 @@ func (e *Engine) waitHandshake(ctx context.Context, timeout time.Duration) error
 }
 
 // DialTCP opens a TCP connection through the tunnel.
+// The netstack returns concrete pointers; on failure they are nil and must
+// not reach the caller as a non-nil net.Conn.
 func (e *Engine) DialTCP(ctx context.Context, dst netip.AddrPort) (net.Conn, error) {
-	return e.tnet.DialContextTCPAddrPort(ctx, dst)
+	c, err := e.tnet.DialContextTCPAddrPort(ctx, dst)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
 // DialUDP opens a connected UDP socket through the tunnel.
 func (e *Engine) DialUDP(_ context.Context, dst netip.AddrPort) (net.Conn, error) {
-	return e.tnet.DialUDPAddrPort(netip.AddrPort{}, dst)
+	c, err := e.tnet.DialUDPAddrPort(netip.AddrPort{}, dst)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
 func (e *Engine) Name() string    { return string(profile.KindAmneziaWG) }
