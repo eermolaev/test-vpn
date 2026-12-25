@@ -25,7 +25,7 @@ import (
 )
 
 // Version of the daemon.
-const Version = "1.0.3"
+const Version = "1.1.0"
 
 // DefaultMTU of the tunnel interface.
 const DefaultMTU = 9000

@@ -230,6 +230,7 @@ log (TCP, handshake, a DNS query through the server).
 | `v` | VPN list: which sites use the VPN (see [Which traffic uses the VPN](#which-traffic-uses-the-vpn)) |
 | `s` | settings: DNS (Google by default, Cloudflare, Quad9, custom), QUIC blocking, local network |
 | `x` | check exit IP, country and leaks |
+| `t` | speed test (see [Speed](#speed)); `q` returns to the dashboard |
 | `↑ ↓` | select a connection (also `PgUp`/`PgDn`, `Home`/`End`) |
 | `/` or `f` | filter connections: every word must match the host, an address, the protocol (`tcp`, `udp`, `quic`), the route (`tunnel`, `direct`), the transport or the program; `enter` keeps the filter, `esc` clears it |
 | `enter` | details of the selected connection: the program that opened it (first line and title, with its path), addresses, how the host name was learned, transport, bytes, current rate; `w` saves them as a JSON dump (the file name is editable, default in `~/Downloads`), `c` copies the dump to the clipboard, `a` excludes the site, `d` closes the connection |
@@ -242,6 +243,7 @@ log (TCP, handshake, a DNS query through the server).
 
 The command line works too: `testvpn status`, `testvpn connect`,
 `testvpn disconnect`, `testvpn import profile.conf`, `testvpn check`,
+`testvpn speed`,
 `testvpn logs [-f]` (see the table above for the service log file).
 
 Connections from the command line:
@@ -422,6 +424,31 @@ If it is still slow:
 
 Compare with `testvpn disconnect` and the same speed test; the tunnel panel
 shows the current rate.
+
+### Speed test
+
+`t` in the dashboard or `testvpn speed` measures latency (idle and under
+load), download and upload against several independent networks at once, so
+one blocked or throttled network does not spoil the result.
+
+```sh
+testvpn speed                    # full-screen
+testvpn speed --plain            # text
+testvpn speed --json             # for scripts
+testvpn speed --server hetzner   # only matching servers (--list shows them)
+testvpn speed --url https://my.server/   # your own LibreSpeed server
+```
+
+Keys: `r` again, `↑ ↓` and `enter` test one server, `s` stop, `u` Mbps or
+MB/s, `i` hide the IP address, `q` back.
+
+- The test traffic follows the same rules as any other program: servers in
+  the exclusions, or not in the VPN list, are measured outside the VPN.
+- The command works without the service. A disconnected client with the kill
+  switch on blocks the test too.
+- A run can use a lot of data on a fast link: 10 seconds in each direction.
+- Results are kept without the IP address in
+  `~/.local/state/netspeed/history.jsonl`.
 
 ## Other VPN apps
 

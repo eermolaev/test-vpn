@@ -10,6 +10,7 @@ import (
 	"github.com/eermolaev/test-vpn/core/daemon"
 	"github.com/eermolaev/test-vpn/core/egress"
 	"github.com/eermolaev/test-vpn/core/flowrouter"
+	"github.com/eermolaev/test-vpn/core/speedtest"
 )
 
 const historyLen = 240 // samples kept for graphs (one per second)
@@ -50,6 +51,7 @@ type Model struct {
 	monView bool
 
 	dialog   dialog
+	speed    *speedView // the speed test screen, over the dashboard
 	flash    string
 	flashErr bool
 	now      func() time.Time
@@ -235,6 +237,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.w, m.h = msg.Width, msg.Height
+		if m.speed != nil {
+			m.speed.Update(msg)
+		}
 		return m, nil
 	case tickMsg:
 		return m, tea.Batch(m.refresh(m.dialog == nil), tick())
@@ -305,6 +310,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.check, m.checking = &res, false
 		return m, nil
 	}
+	if m.speed != nil {
+		_, cmd := m.speed.Update(msg)
+		if m.speed.closed {
+			m.speed = nil
+		}
+		return m, cmd
+	}
 	if m.dialog != nil {
 		closed, cmd := m.dialog.Update(m, msg)
 		if closed {
@@ -349,6 +361,10 @@ func (m *Model) handleKey(k string) tea.Cmd {
 			defer cancel()
 			return checkMsg(be.Check(ctx, st, n))
 		}
+	case "t":
+		m.speed = newSpeedView(speedtest.Options{}, false, true)
+		m.speed.w, m.speed.h = m.w, m.h
+		return m.speed.Init()
 	case "p":
 		m.dialog = newProfilesDialog(m)
 	case "e":
@@ -450,6 +466,9 @@ func (m *Model) dumpList() tea.Cmd {
 }
 
 func (m *Model) View() tea.View {
+	if m.speed != nil {
+		return m.speed.View()
+	}
 	v := tea.NewView(m.render())
 	v.AltScreen = true
 	v.WindowTitle = "TestVPN"

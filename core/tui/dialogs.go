@@ -55,6 +55,7 @@ func (helpDialog) View(m *Model, w, h int) string {
 		{"v", "VPN list: * = everything, or only the listed sites use the VPN"},
 		{"s", "settings: DNS, QUIC, local network"},
 		{"x", "check exit IP, country and leaks"},
+		{"t", "speed test: latency, download and upload"},
 		{"↑ ↓", "select connection"},
 		{"/ f", "filter connections (host, IP, tcp/udp/quic, tunnel/direct…)"},
 		{"⏎", "connection details; w saves a JSON dump, c copies it"},

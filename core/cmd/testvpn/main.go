@@ -7,7 +7,9 @@
 //	testvpn connect | disconnect | reconnect
 //	testvpn import FILE     import a profile (FILE or - for stdin)
 //	testvpn flows           list, watch (flows watch) or close connections
+//	testvpn transport       list or pin the transport (tunnel) of the profile
 //	testvpn check           check the exit IP, country and leaks
+//	testvpn speed           measure latency, download and upload speed
 //	sudo testvpn install    install and start the daemon
 //	sudo testvpn uninstall  stop and remove the daemon
 //	sudo testvpn unblock    remove the kill switch and DNS override
@@ -60,12 +62,17 @@ usage:
   testvpn flows [--json]  list open connections (--json: full dump)
   testvpn flows watch     print each new connection until Ctrl+C
   testvpn flows close ID  close a connection
+  testvpn transport [N|auto]
+                          list the transports of the selected profile, pin
+                          transport N or let the client choose (auto)
   testvpn autoconnect last|restore|off
                           on boot: connect to the last profile / only if it was
                           connected / never
   testvpn failover N|off  switch to the next profile after N failed attempts
                           (default 5)
   testvpn check           check exit IP, country and leaks
+  testvpn speed [--plain|--json]
+                          speed test (testvpn speed -help: all options)
   %[2]stestvpn install    install and start the background service
   %[2]stestvpn uninstall  stop and remove the service (--purge also deletes profiles)
   %[2]stestvpn unblock    emergency: remove the kill switch and DNS override
@@ -94,6 +101,8 @@ func main() {
 		err = withClient(func(c *ipc.Client) error { return c.Call(daemon.CmdReconnect, nil, nil) })
 	case "import":
 		err = importCmd(args)
+	case "transport", "tunnel":
+		err = withClient(func(c *ipc.Client) error { return transportCmd(c, args) })
 	case "autoconnect":
 		err = withClient(func(c *ipc.Client) error { return autoconnectCmd(c, args) })
 	case "failover":
@@ -104,6 +113,8 @@ func main() {
 		err = withClient(func(c *ipc.Client) error { return flowsCmd(c, args) })
 	case "check":
 		err = withClient(checkCmd)
+	case "speed":
+		err = speedCmd(args)
 	case "daemon":
 		err = runDaemon()
 	case "install":
@@ -173,6 +184,9 @@ func printStatus(c *ipc.Client) error {
 	fmt.Printf("state:       %s\n", state)
 	if st.Profile != nil {
 		fmt.Printf("profile:     %s\n", st.Profile.Name)
+		if st.Profile.ManualTransport != "" {
+			fmt.Printf("pinned:      yes (testvpn transport auto to unpin)\n")
+		}
 	}
 	if st.Tunnel != nil {
 		fmt.Printf("transport:   %s\n", st.Tunnel.TransportKind)

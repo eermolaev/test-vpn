@@ -131,7 +131,7 @@ func (m *Model) header(w int) string {
 func (m *Model) footer(w int) string {
 	keys := []struct{ k, label string }{
 		{"c", connectLabel(m.status.Connected)}, {"r", "reconnect"}, {"p", "profiles"}, {"e", "exclusions"},
-		{"v", "vpn list"}, {"s", "settings"}, {"x", "check exit"}, {"?", "help"}, {"q", "quit"},
+		{"v", "vpn list"}, {"s", "settings"}, {"x", "check exit"}, {"t", "speed test"}, {"?", "help"}, {"q", "quit"},
 		{"/", "filter"}, {"enter", "details"}, {"a", "exclude"}, {"d", "close conn"}, {"m", "monitor"}, {"w", "dump all"},
 	}
 	var parts []string
