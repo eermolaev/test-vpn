@@ -113,6 +113,8 @@ type Router struct {
 	// Health judges the active engine by whether tunneled flows get answers.
 	Health FlowHealth
 	flows  flowTable
+	// answers holds what directDst resolved.
+	answers directAnswers
 	// OnDecision, if set, is called for every flow (diagnostics, tests).
 	OnDecision func(f netstack.Flow, proto string, d Decision)
 	// Owner, if set, returns the local program that opened a flow from its
@@ -129,7 +131,10 @@ func New(direct engine.Dialer, resolver *dnsintercept.Resolver, cache *dnsinterc
 }
 
 // SetSettings replaces the settings for new flows.
-func (r *Router) SetSettings(s Settings) { r.settings.Store(&s) }
+func (r *Router) SetSettings(s Settings) {
+	r.settings.Store(&s)
+	r.answers.clear()
+}
 
 // Settings returns the current settings.
 func (r *Router) Settings() Settings { return *r.settings.Load() }
@@ -257,9 +262,16 @@ func (r *Router) HandleTCP(c *netstack.TCPConn) {
 		c.Abort()
 		return
 	}
+	dst := r.directDst(c.Flow.Dst, d)
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
-	out, via, err := r.dialTCP(ctx, dialer, c.Flow.Dst, d)
+	out, via, err := r.dialTCP(ctx, dialer, dst, d)
 	cancel()
+	if err != nil && dst != c.Flow.Dst {
+		// Last resort: the app may know better (a hosts file).
+		ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
+		out, via, err = r.dialTCP(ctx, dialer, c.Flow.Dst, d)
+		cancel()
+	}
 	if err == nil && via != c.Flow.Dst {
 		d.Reason = "via " + via.Addr().String()
 	}
@@ -530,8 +542,14 @@ func (r *Router) HandleUDP(c *netstack.UDPConn) {
 		r.notify(c.Flow, "udp", d)
 		return
 	}
+	dst := c.Flow.Dst
+	if isQUIC {
+		if dst = r.directDst(dst, d); dst != c.Flow.Dst {
+			d.Reason = "via " + dst.Addr().String()
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
-	out, err := dialer.DialUDP(ctx, c.Flow.Dst)
+	out, err := dialer.DialUDP(ctx, dst)
 	cancel()
 	if err != nil {
 		r.Stats.UDPReject.Add(1)

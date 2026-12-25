@@ -345,14 +345,14 @@ func TestFallbackResolvesUnknownName(t *testing.T) {
 	if got := h.direct.dialed(); !slices.Contains(got, netip.MustParseAddrPort("203.0.113.61:443")) {
 		t.Errorf("direct dials %v: the other address was not tried", got)
 	}
-	// An address the name does not resolve to gets no fallback: SNI alone
-	// does not tie a connection to a site's addresses.
+	// An address the name does not resolve to is replaced, not dialed: the
+	// app got it over encrypted DNS, for the exit country (see directDst).
 	before := len(h.direct.dialed())
-	if resp, err := h.tcp(t, "203.0.113.70:443", tlsHello("crm.example")); err == nil && resp != "" {
-		t.Fatalf("foreign address answered: %q", resp)
+	if resp, err := h.tcp(t, "203.0.113.70:443", tlsHello("crm.example")); err != nil || path(resp) != "D" {
+		t.Fatalf("site opened by a foreign address: %q %v", resp, err)
 	}
-	if got := h.direct.dialed()[before:]; len(got) != 1 || got[0] != netip.MustParseAddrPort("203.0.113.70:443") {
-		t.Fatalf("dials for a foreign address %v, want only the address itself", got)
+	if got := h.direct.dialed()[before:]; slices.Contains(got, netip.MustParseAddrPort("203.0.113.70:443")) {
+		t.Fatalf("dials %v: the foreign address was used", got)
 	}
 }
 
